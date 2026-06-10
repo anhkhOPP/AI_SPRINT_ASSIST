@@ -6,7 +6,7 @@ Lịch:
   09:00 Thứ 5  → Hỏi PM lịch Sprint Review (DM)
   09:10 T2-T6  → Nhắc họp Daily (group)
   09:30 T2-T6  → Check log work hôm qua (group)
-  10:00 T2-T6  → Check daily standup (group)
+  10:15 T2-T6  → Check daily standup (group)
   16:00 T2-T6  → Kiểm tra nhắc chuẩn bị Sprint Review (group)
   17:30 T2-T6  → Nhắc log work cuối ngày (group)
 """
@@ -86,7 +86,7 @@ class TaskScheduler:
              CronTrigger(day_of_week=wd, hour=check_lw_h, minute=check_lw_m, timezone=tz),
              "Check Log Work hôm qua"),
 
-            # 10:00 T2-T6: check daily standup
+            # 10:15 T2-T6: check daily standup
             (self.task_check_daily,
              CronTrigger(day_of_week=wd, hour=check_d_h, minute=check_d_m, timezone=tz),
              "Check Daily Standup"),
@@ -142,7 +142,8 @@ class TaskScheduler:
             if not WorkdayCalendar.should_send_logwork_reminder_today():
                 logger.info("[Task] Logwork reminder skipped (day off)")
                 return
-            min_hours = WorkdayCalendar.get_min_hours(date.today())
+            from src.utils.schedule_utils import today_vn
+            min_hours = WorkdayCalendar.get_min_hours(today_vn())
             msg = MessageTemplates.logwork_reminder(min_hours)
             self.bot.notify_logwork_reminder(msg)
             logger.info(f"[Task] ✅ Logwork reminder sent (threshold: {min_hours}h)")
@@ -153,21 +154,25 @@ class TaskScheduler:
         """09:30 T2-T6 - Check logwork ngày làm việc gần nhất.
         T2: check T7 (nếu T7 làm, threshold 4h) hoặc T6 (nếu T7 nghỉ, threshold 7.5h).
         """
+        from src.scrapers.base_scraper import ScrapingError
+        from src.utils.schedule_utils import WorkdayCalendar
+
+        check_date = None
         try:
-            from src.utils.schedule_utils import WorkdayCalendar
             should_check, check_date, min_hours = WorkdayCalendar.should_check_logwork_today()
 
             if not should_check:
                 logger.info("[Task] Logwork check skipped")
                 return
 
-            logger.info(f"[Task] Checking logwork for {WorkdayCalendar.describe_day(check_date)} ({check_date}), threshold: {min_hours}h")
-            result = self.logwork.fetch_logwork_data(check_date)
+            logger.info(
+                f"[Task] Checking logwork for {WorkdayCalendar.describe_day(check_date)} "
+                f"({check_date}), threshold: {min_hours}h"
+            )
+            result = self.logwork.fetch_logwork_data(check_date, min_hours=min_hours)
 
-            # Re-classify logged/missing với threshold đúng theo ngày
-            all_members = result.get("logged", []) + result.get("missing", [])
-            logged = [m for m in all_members if m.get("hours", 0) >= min_hours]
-            missing = [m for m in all_members if m.get("hours", 0) < min_hours]
+            missing = result.get("missing", [])
+            logged = result.get("logged", [])
 
             msg = MessageTemplates.missing_logwork_report(missing, min_hours, check_date)
             self.bot.notify_missing_logwork(msg)
@@ -177,20 +182,36 @@ class TaskScheduler:
                     f"🚨 Có *{len(missing)} người* chưa log work đủ {min_hours}h!\n"
                     "PM/Lead cần follow up ngay!"
                 )
-            logger.info(f"[Task] ✅ Logwork check ({check_date}): {len(logged)} ok, {len(missing)} missing")
+            logger.info(
+                f"[Task] ✅ Logwork check ({check_date}): {len(logged)} ok, {len(missing)} missing"
+            )
+        except ScrapingError as e:
+            logger.error(f"[Task:check_logwork] {e.step}: {e}")
+            from src.utils.schedule_utils import today_vn
+            msg = MessageTemplates.logwork_fetch_error(
+                check_date=check_date or today_vn(),
+                step=e.step,
+                url=e.url,
+                status_code=e.status_code,
+                detail=e.detail or str(e),
+            )
+            self.bot.notify_missing_logwork(msg)
         except Exception as e:
             logger.error(f"[Task:check_logwork] {e}\n{traceback.format_exc()}")
 
     def task_check_daily(self):
-        """10:00 T2-T6 - Check daily standup + AI summary (skip T7, CN)."""
+        """10:15 T2-T6 - Check daily standup + AI summary (skip T7, CN)."""
+        from src.scrapers.base_scraper import ScrapingError
+        from src.utils.schedule_utils import WorkdayCalendar, today_vn
+
+        check_date = today_vn()
         try:
-            from src.utils.schedule_utils import WorkdayCalendar
             if not WorkdayCalendar.should_check_daily_today():
                 logger.info("[Task] Daily check skipped (Saturday/Sunday)")
                 return
 
             logger.info("[Task] Checking daily standup...")
-            result = self.daily.fetch_daily_data()
+            result = self.daily.fetch_daily_data(check_date)
             missing = result.get("missing", [])
             entries = result.get("entries", [])
 
@@ -202,6 +223,15 @@ class TaskScheduler:
                 self._task_ai_daily_summary(submitted_entries)
 
             logger.info(f"[Task] ✅ Daily check: {len(missing)} missing")
+        except ScrapingError as e:
+            logger.error(f"[Task:check_daily] {e.step}: {e}")
+            msg = MessageTemplates.daily_fetch_error(
+                check_date=check_date,
+                step=e.step,
+                url=e.url,
+                detail=e.detail or str(e),
+            )
+            self.bot.notify_missing_daily(msg)
         except Exception as e:
             logger.error(f"[Task:check_daily] {e}\n{traceback.format_exc()}")
 
@@ -209,7 +239,8 @@ class TaskScheduler:
         """12:00 T7 - Nhắc log work buổi trưa (chỉ T7 làm việc tuần 1,4,5)."""
         try:
             from src.utils.schedule_utils import WorkdayCalendar
-            today = date.today()
+            from src.utils.schedule_utils import today_vn
+            today = today_vn()
             if not WorkdayCalendar.is_saturday_workday(today):
                 logger.info(f"[Task] Saturday logwork reminder skipped (week {WorkdayCalendar.week_of_month(today)} = day off)")
                 return

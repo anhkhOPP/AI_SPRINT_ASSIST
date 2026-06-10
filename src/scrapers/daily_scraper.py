@@ -5,31 +5,40 @@ Trang Print URL trả về toàn bộ HTML tĩnh chứa tất cả daily meeting
 Không cần Playwright - requests đọc được trực tiếp.
 
 Luồng:
-1. GET Print URL của document → nhận HTML tĩnh 1.6MB chứa tất cả meetings
-2. Tìm vị trí ngày cần check (VD: "22-May-2026")
+1. GET Print URL của document → nhận HTML tĩnh chứa tất cả meetings
+2. Tìm vị trí ngày cần check (VD: "22-May-2026") — occurrence cuối
 3. Tìm <table sau vị trí đó → extract HTML bảng
 4. Parse bảng: Member | Hôm qua | Hôm nay | Blockers | Adhoc
 5. Ai có cả 2 cột "Hôm qua" + "Hôm nay" đều trống = chưa điền
 """
+import os
 import re
+import time
 from datetime import date
 from typing import Dict, List, Optional, Any
-from urllib.parse import urljoin
 
 from loguru import logger
 
-from config import get_config
-from .base_scraper import BaseScraper
+from src.utils.schedule_utils import today_vn
+from .base_scraper import BaseScraper, ScrapingError
 
 
 class DailyScraper(BaseScraper):
 
-    # Format tên document: "Daily Meeting 7 - 21-May-2026"
+    PRINT_RETRY_COUNT = int(os.getenv("DAILY_PRINT_RETRY_COUNT", "3"))
+    PRINT_RETRY_DELAY_SEC = int(os.getenv("DAILY_PRINT_RETRY_DELAY_SEC", "75"))
+
+    STEP_LABELS = {
+        "missing_config": "Thiếu cấu hình",
+        "login": "Đăng nhập",
+        "print_export": "Print export",
+        "parse_table": "Parse bảng daily",
+    }
+
     DAILY_TITLE_PATTERN = re.compile(
         r"Daily Meeting\s+\d+\s*[-–]\s*(\d{1,2}-\w{3}-\d{4})",
         re.IGNORECASE,
     )
-    # Format ngày trong tên document: 21-May-2026
     DATE_FORMAT = "%d-%b-%Y"
 
     def __init__(self):
@@ -40,39 +49,73 @@ class DailyScraper(BaseScraper):
         self.team_names = [m["name"] for m in self.team]
 
     def get_missing_users(self, target_date: Optional[date] = None) -> List[Dict]:
-        """
-        Trả về danh sách thành viên chưa điền daily hôm nay.
-
-        Returns:
-            List[dict]: [{"name": "...", "position": "..."}]
-        """
         result = self.fetch_daily_data(target_date)
         return result.get("missing", [])
 
     def fetch_daily_data(self, target_date: Optional[date] = None) -> Dict[str, Any]:
-        """
-        Lấy dữ liệu daily standup của ngày chỉ định.
-        Dùng Print URL để lấy HTML tĩnh chứa toàn bộ các meetings.
-        """
+        """Lấy dữ liệu daily standup của ngày chỉ định qua Print URL."""
         if target_date is None:
-            target_date = date.today()
+            target_date = today_vn()
 
         if not self.parent_url:
-            logger.warning("[Daily] INTERNAL_DAILY_PARENT_URL not set → using mock data")
-            return self._mock_data(target_date)
+            raise ScrapingError(
+                "INTERNAL_DAILY_PARENT_URL chưa được cấu hình",
+                step="missing_config",
+                detail="Thiếu biến môi trường INTERNAL_DAILY_PARENT_URL trong .env",
+            )
 
-        # Lấy parent document ID từ URL
+        if not self.ensure_logged_in():
+            raise ScrapingError(
+                "Đăng nhập op_pm thất bại",
+                step="login",
+                url=self.cfg.base_url,
+                detail="Không thể xác thực với Identity Server",
+            )
+
         parent_id = self.parent_url.split("/")[-1].split("?")[0]
         base = self.cfg.base_url.rstrip("/")
         print_url = f"{base}/HtmlDocument/Print/{parent_id}"
+        target_str = target_date.strftime(self.DATE_FORMAT)
 
-        logger.info(f"[Daily] GET Print URL: {print_url}")
-        resp = self.get(print_url)
-        if not resp:
-            logger.error("[Daily] Failed to load Print URL")
-            return self._not_found_result(target_date)
+        last_detail = ""
+        for attempt in range(self.PRINT_RETRY_COUNT):
+            if attempt > 0:
+                logger.info(
+                    f"[Daily] Retry Print {attempt + 1}/{self.PRINT_RETRY_COUNT} "
+                    f"(chờ {self.PRINT_RETRY_DELAY_SEC}s)..."
+                )
+                time.sleep(self.PRINT_RETRY_DELAY_SEC)
 
-        return self._parse_print_html(resp.text, target_date, print_url)
+            logger.info(f"[Daily] GET Print URL: {print_url}")
+            resp = self.get(print_url)
+            if not resp:
+                last_detail = "GET Print thất bại hoặc session hết hạn"
+                continue
+
+            result = self._try_parse_print_html(resp.text, target_date, print_url)
+            if result is not None:
+                return result
+
+            last_detail = f"Không tìm thấy '{target_str}' hoặc bảng daily trong Print HTML"
+
+        nav_doc_url = self._find_today_document(target_date)
+        if nav_doc_url:
+            detail = (
+                f"{last_detail} sau {self.PRINT_RETRY_COUNT} lần thử. "
+                f"Document đã có trong nav ({nav_doc_url}) nhưng Print chưa export kịp."
+            )
+        else:
+            detail = (
+                f"{last_detail} sau {self.PRINT_RETRY_COUNT} lần thử. "
+                f"Chưa có document 'Daily Meeting ... - {target_str}' trong nav."
+            )
+
+        raise ScrapingError(
+            f"Không lấy được daily standup ngày {target_str}",
+            step="print_export",
+            url=print_url,
+            detail=detail,
+        )
 
     # ------------------------------------------------------------------
     # Bước 1: Tìm document của hôm nay trong sidebar
@@ -129,46 +172,69 @@ class DailyScraper(BaseScraper):
     # Parse Print HTML (toàn bộ document tĩnh)
     # ------------------------------------------------------------------
 
-    def _parse_print_html(self, html: str, target_date: date, doc_url: str) -> Dict[str, Any]:
-        """
-        Parse HTML từ Print URL.
-        Tìm ngày target_date → lấy <table ngay sau đó → parse bảng.
-        """
-        target_str = target_date.strftime(self.DATE_FORMAT)  # VD: "22-May-2026"
+    @staticmethod
+    def _find_last_date_index(html: str, target_str: str) -> int:
+        """Tìm occurrence cuối của ngày (tránh match trong nav/sidebar)."""
+        idx = -1
+        start = 0
+        while True:
+            pos = html.find(target_str, start)
+            if pos < 0:
+                break
+            idx = pos
+            start = pos + len(target_str)
+        return idx
 
-        # Tìm vị trí của ngày cần check
-        idx = html.find(target_str)
+    def _try_parse_print_html(
+        self, html: str, target_date: date, doc_url: str
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Parse HTML từ Print URL. Trả None nếu chưa có ngày/bảng (để caller retry).
+        """
+        target_str = target_date.strftime(self.DATE_FORMAT)
+
+        idx = self._find_last_date_index(html, target_str)
         if idx < 0:
             logger.warning(f"[Daily] Không tìm thấy '{target_str}' trong Print HTML")
-            return self._not_found_result(target_date)
+            return None
 
-        logger.info(f"[Daily] Found '{target_str}' at position {idx}")
+        logger.info(f"[Daily] Found '{target_str}' at position {idx} (last occurrence)")
 
-        # Tìm <table sau vị trí ngày đó
         table_start = html.find("<table", idx)
         if table_start < 0:
-            logger.warning(f"[Daily] Table not found after sau '{target_str}'")
-            return self._not_found_result(target_date)
+            logger.warning(f"[Daily] Table not found after '{target_str}'")
+            return None
 
-        # Tìm </table> tương ứng (có thể lồng nhau)
         table_end = html.find("</table>", table_start)
         if table_end < 0:
-            return self._not_found_result(target_date)
+            return None
         table_end += len("</table>")
 
         table_html = html[table_start:table_end]
         logger.info(f"[Daily] Extracted table HTML: {len(table_html)} ký tự")
 
-        # Parse bảng với BeautifulSoup
         from bs4 import BeautifulSoup
         soup = BeautifulSoup(f"<html><body>{table_html}</body></html>", "html.parser")
         table = soup.find("table")
 
         if not table:
             logger.warning("[Daily] Failed to parse table từ HTML")
-            return self._not_found_result(target_date)
+            return None
 
         return self._parse_table(table, target_date, doc_url)
+
+    def _parse_print_html(self, html: str, target_date: date, doc_url: str) -> Dict[str, Any]:
+        """Parse Print HTML — raise nếu không tìm thấy (dùng trong test/direct call)."""
+        result = self._try_parse_print_html(html, target_date, doc_url)
+        if result is None:
+            target_str = target_date.strftime(self.DATE_FORMAT)
+            raise ScrapingError(
+                f"Không parse được daily '{target_str}' từ Print HTML",
+                step="parse_table",
+                url=doc_url,
+                detail=f"Không tìm thấy ngày hoặc bảng daily cho {target_str}",
+            )
+        return result
 
     def _parse_table(self, table, target_date: date, doc_url: str) -> Dict[str, Any]:
         """Parse bảng daily standup đã tìm thấy."""
@@ -304,7 +370,11 @@ class DailyScraper(BaseScraper):
         table = self._find_daily_table(soup)
         if not table:
             logger.warning("[Daily] Không tìm thấy bảng daily trong document")
-            return self._not_found_result(target_date)
+            raise ScrapingError(
+                "Không tìm thấy bảng daily trong document",
+                step="parse_table",
+                url=doc_url,
+            )
 
         col_idx = self._detect_daily_columns(table)
         entries = []
@@ -416,57 +486,3 @@ class DailyScraper(BaseScraper):
             if name.lower() in m["name"].lower() or m["name"].lower() in name.lower():
                 return m
         return {"name": name, "position": ""}
-
-    # ------------------------------------------------------------------
-    # Helpers
-    # ------------------------------------------------------------------
-
-    def _not_found_result(self, target_date: date) -> Dict[str, Any]:
-        """Kết quả khi không tìm thấy document."""
-        return {
-            "date": target_date.strftime("%Y-%m-%d"),
-            "document_url": None,
-            "submitted": [],
-            "missing": [
-                {"name": m["name"], "position": m.get("position", "")}
-                for m in self.team
-            ],
-            "entries": [],
-            "error": "Không tìm thấy document daily hôm nay",
-        }
-
-    def _mock_data(self, target_date: date) -> Dict[str, Any]:
-        """Mock data khi URL chưa cấu hình."""
-        logger.info("[Daily] Using MOCK data")
-        submitted = []
-        missing = []
-        entries = []
-
-        for i, m in enumerate(self.team):
-            person = {"name": m["name"], "position": m.get("position", "")}
-            if i % 4 != 3:  # 75% đã điền
-                submitted.append(person)
-                entries.append({
-                    "name": m["name"],
-                    "yesterday": "Làm task ABC, review code",
-                    "today": "Tiếp tục task ABC, họp daily",
-                    "blockers": "",
-                    "submitted": True,
-                })
-            else:
-                missing.append(person)
-                entries.append({
-                    "name": m["name"],
-                    "yesterday": "",
-                    "today": "",
-                    "blockers": "",
-                    "submitted": False,
-                })
-
-        return {
-            "date": target_date.strftime("%Y-%m-%d"),
-            "document_url": None,
-            "submitted": submitted,
-            "missing": missing,
-            "entries": entries,
-        }

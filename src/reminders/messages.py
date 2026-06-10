@@ -104,9 +104,73 @@ class MessageTemplates:
             f"Vui lòng bổ sung log work nhé! 🙏"
         )
 
+    @staticmethod
+    def logwork_fetch_error(
+        check_date: date,
+        step: str,
+        url: str = "",
+        status_code: Optional[int] = None,
+        detail: str = "",
+    ) -> str:
+        step_labels = {
+            "missing_config": "Thiếu cấu hình",
+            "login": "Đăng nhập",
+            "warmup": "Mở trang Worklog",
+            "post_api": "POST API",
+            "parse_json": "Parse JSON",
+        }
+        date_str = check_date.strftime("%d/%m/%Y")
+        step_label = step_labels.get(step, step)
+        lines = [
+            f"⚠️ *KHÔNG KIỂM TRA ĐƯỢC LOG WORK - {date_str}*",
+            "",
+            f"Lỗi tại bước: *{step_label}*",
+        ]
+        if url:
+            lines.append(f"URL: {url}")
+        if status_code is not None:
+            lines.append(f"HTTP: {status_code}")
+        if detail:
+            lines.append(f"Chi tiết: {detail}")
+        lines += [
+            "",
+            "Vui lòng PM/Lead kiểm tra op_pm hoặc liên hệ admin bot.",
+        ]
+        return "\n".join(lines)
+
     # ================================================================
     # 4. BÁO AI CHƯA ĐIỀN DAILY (10:00)
     # ================================================================
+
+    @staticmethod
+    def daily_fetch_error(
+        check_date: date,
+        step: str,
+        url: str = "",
+        detail: str = "",
+    ) -> str:
+        step_labels = {
+            "missing_config": "Thiếu cấu hình",
+            "login": "Đăng nhập",
+            "print_export": "Print export",
+            "parse_table": "Parse bảng daily",
+        }
+        date_str = check_date.strftime("%d/%m/%Y")
+        step_label = step_labels.get(step, step)
+        lines = [
+            f"⚠️ *KHÔNG KIỂM TRA ĐƯỢC DAILY - {date_str}*",
+            "",
+            f"Lỗi tại bước: *{step_label}*",
+        ]
+        if url:
+            lines.append(f"URL: {url}")
+        if detail:
+            lines.append(f"Chi tiết: {detail}")
+        lines += [
+            "",
+            "Vui lòng PM/Lead kiểm tra op_pm hoặc liên hệ admin bot.",
+        ]
+        return "\n".join(lines)
 
     @staticmethod
     def missing_daily_report(missing: List[Dict]) -> str:

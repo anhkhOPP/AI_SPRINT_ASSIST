@@ -8,9 +8,13 @@ os.environ.setdefault("GOOGLE_CHAT_WEBHOOK_URL", "https://chat.googleapis.com/v1
 os.environ.setdefault("INTERNAL_USERNAME", "testuser")
 os.environ.setdefault("INTERNAL_PASSWORD", "testpass")
 os.environ.setdefault("INTERNAL_WORKLOG_URL", "https://10.0.0.1:8618/op_pm/Worklog?fav=test")
+os.environ.setdefault("INTERNAL_DAILY_PARENT_URL", "https://10.0.0.1:8618/op_pm/HtmlDocument/Detail/test-parent")
 
 import pytest
 from datetime import date
+from unittest.mock import MagicMock
+
+from src.scrapers.base_scraper import ScrapingError
 from src.scrapers.logwork_scraper import LogworkScraper
 from src.scrapers.daily_scraper import DailyScraper
 
@@ -42,63 +46,63 @@ def daily(tmp_path, monkeypatch, team_data):
 
 class TestLogworkScraper:
 
-    def test_mock_data_has_correct_keys(self, logwork):
-        data = logwork._mock_data()
-        assert "logged" in data
-        assert "missing" in data
-        assert "summary" in data
-
-    def test_mock_data_covers_all_team_members(self, logwork):
-        data = logwork._mock_data()
-        total = data["summary"]["logged_count"] + data["summary"]["missing_count"]
-        assert total == len(logwork.team)
+    def test_build_api_url_preserves_path(self, logwork):
+        assert logwork.api_url == "https://10.0.0.1:8618/op_pm/Worklog"
 
     def test_parse_api_response_logged(self, logwork):
-        """Test parse API response - ai có đủ giờ."""
         api_data = {
             "data": [
                 {"logByUserId": "uid-111", "spentTime": 8.0, "logByUser": {"item1": "User A"}},
                 {"logByUserId": "uid-222", "spentTime": 7.5, "logByUser": {"item1": "User B"}},
-                {"logByUserId": "uid-111", "spentTime": 1.0, "logByUser": {"item1": "User A"}},  # cộng dồn
+                {"logByUserId": "uid-111", "spentTime": 1.0, "logByUser": {"item1": "User A"}},
             ]
         }
-        result = logwork._parse_api_response(api_data, date.today())
+        result = logwork._parse_api_response(api_data, date.today(), 7.5)
         logged_names = [m["name"] for m in result["logged"]]
         missing_names = [m["name"] for m in result["missing"]]
 
-        # uid-111 = 8+1 = 9h → đủ
         assert "Nguyen Van A" in logged_names
-        # uid-222 = 7.5h → đủ
         assert "Tran Thi B" in logged_names
-        # uid-333 = 0h → thiếu
         assert "Le Van C" in missing_names
 
     def test_parse_api_response_hours_accumulated(self, logwork):
-        """Test cộng dồn nhiều log cùng user."""
         api_data = {
             "data": [
                 {"logByUserId": "uid-111", "spentTime": 4.0, "logByUser": {"item1": "User A"}},
                 {"logByUserId": "uid-111", "spentTime": 4.0, "logByUser": {"item1": "User A"}},
             ]
         }
-        result = logwork._parse_api_response(api_data, date.today())
+        result = logwork._parse_api_response(api_data, date.today(), 7.5)
         logged = {m["name"]: m["hours"] for m in result["logged"]}
         assert logged.get("Nguyen Van A") == 8.0
 
     def test_parse_api_response_missing_when_no_log(self, logwork):
-        """Test người không có log → missing."""
-        api_data = {"data": []}  # Không ai log
-        result = logwork._parse_api_response(api_data, date.today())
+        api_data = {"data": []}
+        result = logwork._parse_api_response(api_data, date.today(), 7.5)
         assert len(result["missing"]) == len(logwork.team)
         assert len(result["logged"]) == 0
 
-    def test_get_missing_users_returns_list(self, logwork):
-        missing = logwork.get_missing_users()
-        assert isinstance(missing, list)
+    def test_fetch_raises_on_html_response(self, logwork, monkeypatch):
+        monkeypatch.setattr(logwork, "ensure_logged_in", lambda: True)
+        monkeypatch.setattr(logwork, "_warmup_worklog_session", lambda: None)
 
-    def test_last_workday_not_weekend(self, logwork):
-        d = logwork._get_last_workday()
-        assert d.weekday() < 5
+        html_resp = MagicMock()
+        html_resp.status_code = 200
+        html_resp.headers = {"Content-Type": "text/html"}
+        html_resp.text = "<html><body>Login</body></html>"
+        monkeypatch.setattr(logwork, "post", lambda *a, **k: html_resp)
+
+        with pytest.raises(ScrapingError) as exc:
+            logwork.fetch_logwork_data(date(2026, 6, 9))
+
+        assert exc.value.step == "parse_json"
+        assert "JSON" in str(exc.value)
+
+    def test_fetch_raises_when_worklog_url_missing(self, logwork, monkeypatch):
+        logwork.cfg.worklog_url = ""
+        with pytest.raises(ScrapingError) as exc:
+            logwork.fetch_logwork_data(date(2026, 6, 9))
+        assert exc.value.step == "missing_config"
 
     def test_build_post_data_contains_uids(self, logwork):
         params = logwork._build_post_data("21/May/2026 - 21/May/2026", ["uid-1", "uid-2"])
@@ -114,32 +118,85 @@ class TestLogworkScraper:
         date_values = [p[1] for p in params if p[0] == "dateRange"]
         assert date_range in date_values
 
+    def test_build_post_data_uses_context(self, logwork):
+        ctx = {"ws": "ws-1", "pId": "pid-1", "cId": "cid-1"}
+        params = dict(logwork._build_post_data("1/Jun/2026 - 1/Jun/2026", [], ctx))
+        assert params["ws"] == "ws-1"
+        assert params["pId"] == "pid-1"
+        assert params["cId"] == "cid-1"
+
 
 class TestDailyScraper:
 
-    def test_mock_data_structure(self, daily):
-        data = daily._mock_data(date.today())
-        assert "date" in data
-        assert "submitted" in data
-        assert "missing" in data
-        assert "entries" in data
+    def test_find_last_date_index(self, daily):
+        html = "09-Jun-2026 sidebar 10-Jun-2026 content 10-Jun-2026 table"
+        idx = daily._find_last_date_index(html, "10-Jun-2026")
+        assert idx == html.rfind("10-Jun-2026")
 
-    def test_mock_data_entries_have_fields(self, daily):
-        data = daily._mock_data(date.today())
-        for entry in data["entries"]:
-            assert "name" in entry
-            assert "yesterday" in entry
-            assert "today" in entry
-            assert "submitted" in entry
+    def test_try_parse_print_html_with_sample_table(self, daily):
+        target = date(2026, 6, 10)
+        html = """
+        <div>Daily Meeting 2 - 10-Jun-2026</div>
+        <table>
+          <tr><th>Member</th><th>Hôm qua</th><th>Hôm nay</th></tr>
+          <tr><td>Nguyen Van A</td><td>Done A</td><td>Plan A</td></tr>
+          <tr><td>Tran Thi B</td><td></td><td></td></tr>
+        </table>
+        """
+        result = daily._try_parse_print_html(html, target, "http://test/print")
+        assert result is not None
+        assert len(result["submitted"]) == 1
+        assert len(result["missing"]) == 1
+        assert result["submitted"][0]["name"] == "Nguyen Van A"
 
-    def test_not_found_result_marks_all_missing(self, daily):
-        result = daily._not_found_result(date.today())
-        assert len(result["missing"]) == len(daily.team)
-        assert result["submitted"] == []
+    def test_try_parse_print_html_returns_none_without_date(self, daily):
+        result = daily._try_parse_print_html("<html></html>", date(2026, 6, 10), "http://test")
+        assert result is None
 
-    def test_get_missing_users_returns_list(self, daily):
-        missing = daily.get_missing_users()
-        assert isinstance(missing, list)
+    def test_fetch_raises_when_no_date_in_print(self, daily, monkeypatch):
+        daily.PRINT_RETRY_COUNT = 1
+        daily.PRINT_RETRY_DELAY_SEC = 0
+        monkeypatch.setattr(daily, "ensure_logged_in", lambda: True)
+        monkeypatch.setattr(daily, "_find_today_document", lambda d: None)
+
+        mock_resp = type("R", (), {"text": "<html>no daily here</html>"})()
+        monkeypatch.setattr(daily, "get", lambda url: mock_resp)
+
+        with pytest.raises(ScrapingError) as exc:
+            daily.fetch_daily_data(date(2026, 6, 10))
+        assert exc.value.step == "print_export"
+
+    def test_fetch_retries_then_succeeds(self, daily, monkeypatch):
+        daily.PRINT_RETRY_COUNT = 2
+        daily.PRINT_RETRY_DELAY_SEC = 0
+        monkeypatch.setattr(daily, "ensure_logged_in", lambda: True)
+
+        calls = {"n": 0}
+        target = date(2026, 6, 10)
+        good_html = f"""
+        <div>10-Jun-2026</div>
+        <table>
+          <tr><th>Member</th><th>Hôm qua</th><th>Hôm nay</th></tr>
+          <tr><td>Nguyen Van A</td><td>x</td><td>y</td></tr>
+        </table>
+        """
+
+        def fake_get(url):
+            calls["n"] += 1
+            text = "" if calls["n"] == 1 else good_html
+            return type("R", (), {"text": text})()
+
+        monkeypatch.setattr(daily, "get", fake_get)
+
+        result = daily.fetch_daily_data(target)
+        assert calls["n"] == 2
+        assert len(result["submitted"]) == 1
+
+    def test_fetch_raises_missing_config(self, daily, monkeypatch):
+        daily.parent_url = ""
+        with pytest.raises(ScrapingError) as exc:
+            daily.fetch_daily_data(date(2026, 6, 10))
+        assert exc.value.step == "missing_config"
 
     def test_get_member_info_exact_match(self, daily):
         info = daily._get_member_info("Nguyen Van A")

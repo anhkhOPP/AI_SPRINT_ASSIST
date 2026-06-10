@@ -28,7 +28,22 @@ class LoginError(Exception):
 
 
 class ScrapingError(Exception):
-    pass
+    """Lỗi scraper kèm metadata để báo group."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        step: str = "",
+        url: str = "",
+        status_code: Optional[int] = None,
+        detail: str = "",
+    ):
+        super().__init__(message)
+        self.step = step
+        self.url = url
+        self.status_code = status_code
+        self.detail = detail
 
 
 class BaseScraper(ABC):
@@ -279,6 +294,61 @@ class BaseScraper(ABC):
                     logger.error(f"[Scraper] Thất bại: {e}")
                     return None
         return None
+
+    def _is_login_redirect(self, url: str) -> bool:
+        lower = url.lower()
+        return "/account/login" in lower or "/login?" in lower
+
+    def post(
+        self,
+        url: str,
+        data: Any = None,
+        headers: Optional[Dict[str, str]] = None,
+        retry: int = 2,
+    ) -> Optional[requests.Response]:
+        """POST với tự động re-login khi session hết hạn."""
+        if not self.ensure_logged_in():
+            logger.error("[Auth] Login required before POST")
+            return None
+
+        merged_headers = dict(headers or {})
+        for attempt in range(retry + 1):
+            try:
+                resp = self.session.post(
+                    url,
+                    data=data,
+                    headers=merged_headers,
+                    timeout=20,
+                    allow_redirects=True,
+                )
+
+                if self._is_login_redirect(resp.url):
+                    if attempt < retry:
+                        logger.info("[Auth] Session expired on POST, re-logging in...")
+                        self._logged_in = False
+                        if self.login():
+                            continue
+                    logger.error("[Auth] Re-login failed on POST")
+                    return None
+
+                return resp
+
+            except requests.RequestException as e:
+                if attempt < retry:
+                    wait = 2 ** attempt
+                    logger.warning(f"[Scraper] POST retry {attempt+1}/{retry} sau {wait}s: {e}")
+                    time.sleep(wait)
+                else:
+                    logger.error(f"[Scraper] POST thất bại: {e}")
+                    return None
+        return None
+
+    @staticmethod
+    def _response_preview(text: str, limit: int = 200) -> str:
+        preview = (text or "").strip().replace("\n", " ")
+        if len(preview) > limit:
+            return preview[:limit] + "..."
+        return preview or "(empty)"
 
     def parse_html(self, html: str) -> BeautifulSoup:
         return BeautifulSoup(html, "lxml")

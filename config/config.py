@@ -98,7 +98,7 @@ class ScheduleConfig:
         default_factory=lambda: _get("LOGWORK_CHECK_TIME", "09:30")
     )
     daily_check_time: str = field(
-        default_factory=lambda: _get("DAILY_CHECK_TIME", "10:00")
+        default_factory=lambda: _get("DAILY_CHECK_TIME", "10:15")
     )
     logwork_reminder_time: str = field(
         default_factory=lambda: _get("LOGWORK_REMINDER_TIME", "17:30")

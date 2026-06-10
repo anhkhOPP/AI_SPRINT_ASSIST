@@ -7,9 +7,17 @@ Quy tắc:
 - T7 tuần 2, 3 trong tháng: nghỉ
 - CN: nghỉ
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Tuple
 import os
+
+from config import get_config
+
+
+def today_vn() -> date:
+    """Ngày hiện tại theo timezone cấu hình (mặc định Asia/Ho_Chi_Minh)."""
+    tz = get_config().schedule.get_tz()
+    return datetime.now(tz).date()
 
 
 class WorkdayCalendar:
@@ -61,7 +69,7 @@ class WorkdayCalendar:
         Dùng cho check logwork buổi sáng (kiểm tra hôm qua).
         """
         if from_date is None:
-            from_date = date.today()
+            from_date = today_vn()
 
         check = from_date - timedelta(days=1)
         # Tìm ngày làm việc gần nhất (tối đa 7 ngày về trước)
@@ -88,7 +96,7 @@ class WorkdayCalendar:
         - CN: không làm việc
         """
         if today is None:
-            today = date.today()
+            today = today_vn()
 
         weekday = today.weekday()
 
@@ -112,7 +120,7 @@ class WorkdayCalendar:
         T2-T6: có. T7, CN: không.
         """
         if today is None:
-            today = date.today()
+            today = today_vn()
         return today.weekday() < 5  # T2=0 ... T6=4
 
     @classmethod
@@ -122,7 +130,7 @@ class WorkdayCalendar:
         T2-T6: có. T7 làm: KHÔNG (không có daily T7).
         """
         if today is None:
-            today = date.today()
+            today = today_vn()
         return today.weekday() < 5
 
     @classmethod
@@ -132,7 +140,7 @@ class WorkdayCalendar:
         T2-T6: có. T7 làm: có (nhắc log 4h).
         """
         if today is None:
-            today = date.today()
+            today = today_vn()
         return cls.is_workday(today)
 
     @classmethod

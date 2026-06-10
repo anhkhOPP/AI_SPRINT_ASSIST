@@ -45,6 +45,32 @@ class TestMessageTemplates:
         msg = MessageTemplates.missing_logwork_report(members, 7.5)
         assert "3.5" in msg
 
+    def test_logwork_fetch_error_shows_step_and_detail(self):
+        msg = MessageTemplates.logwork_fetch_error(
+            check_date=date(2026, 6, 9),
+            step="parse_json",
+            url="https://10.0.0.1:8618/op_pm/Worklog",
+            status_code=200,
+            detail="Response không phải JSON",
+        )
+        assert "09/06/2026" in msg
+        assert "Parse JSON" in msg
+        assert "Worklog" in msg
+        assert "HTTP: 200" in msg
+        assert "Response không phải JSON" in msg
+
+    def test_daily_fetch_error_shows_step_and_detail(self):
+        msg = MessageTemplates.daily_fetch_error(
+            check_date=date(2026, 6, 10),
+            step="print_export",
+            url="https://10.0.0.1:8618/op_pm/HtmlDocument/Print/abc",
+            detail="Không tìm thấy '10-Jun-2026' sau 3 lần thử",
+        )
+        assert "10/06/2026" in msg
+        assert "Print export" in msg
+        assert "Print/abc" in msg
+        assert "10-Jun-2026" in msg
+
     def test_missing_daily_empty(self):
         msg = MessageTemplates.missing_daily_report([])
         assert "✅" in msg or "đầy đủ" in msg.lower()
