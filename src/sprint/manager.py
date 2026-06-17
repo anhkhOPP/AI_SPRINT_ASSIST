@@ -21,6 +21,7 @@ import pytz
 from loguru import logger
 
 from config import get_config
+from src.utils.schedule_utils import today_vn
 
 
 class SprintState(str, Enum):
@@ -64,7 +65,7 @@ class SprintEvent:
         """Số ngày đến event."""
         try:
             event_date = datetime.strptime(self.scheduled_date, "%Y-%m-%d").date()
-            return (event_date - date.today()).days
+            return (event_date - today_vn()).days
         except Exception:
             return -1
 
@@ -150,6 +151,7 @@ class SprintManager:
         """Lấy sprint hiện tại."""
         if self._current_sprint is None:
             self._load_or_init()
+        self._ensure_current_sprint()
         return self._current_sprint
 
     def update_sprint_event(
@@ -191,7 +193,9 @@ class SprintManager:
         """
         Kết thúc sprint hiện tại và tạo sprint mới.
         """
-        old_sprint = self.get_current_sprint()
+        if self._current_sprint is None:
+            self._load_or_init()
+        old_sprint = self._current_sprint
         old_sprint.state = SprintState.CLOSED
         self._archive_sprint(old_sprint)
 
@@ -319,6 +323,7 @@ class SprintManager:
                     data = json.load(f)
                     self._current_sprint = Sprint.from_dict(data)
                     logger.info(f"[SprintManager] Loaded sprint: {self._current_sprint.name}")
+                    self._ensure_current_sprint()
                     return
             except Exception as e:
                 logger.warning(f"[SprintManager] Error loading sprint file: {e}, khởi tạo từ config")
@@ -335,6 +340,20 @@ class SprintManager:
         )
         self._save_current_sprint()
         logger.info(f"[SprintManager] Initialized new sprint: {self._current_sprint.name}")
+        self._ensure_current_sprint()
+
+    def _ensure_current_sprint(self) -> None:
+        """Tự động chuyển sang sprint mới khi end_date đã qua."""
+        if self._current_sprint is None:
+            return
+
+        today = today_vn()
+        max_advances = 52
+        for _ in range(max_advances):
+            end = datetime.strptime(self._current_sprint.end_date, "%Y-%m-%d").date()
+            if end >= today:
+                break
+            self.advance_sprint()
 
     def _save_current_sprint(self):
         """Lưu sprint hiện tại vào file."""

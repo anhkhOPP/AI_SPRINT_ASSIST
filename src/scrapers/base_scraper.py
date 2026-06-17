@@ -269,14 +269,12 @@ class BaseScraper(ABC):
             try:
                 resp = self.session.get(url, params=params, timeout=20, allow_redirects=True)
 
-                # Bị redirect về login → session hết hạn
-                if "/account/login" in resp.url.lower() or "/login?" in resp.url.lower():
+                if self._is_session_expired(resp):
                     if attempt < retry:
-                        logger.info("[Auth] Session expired, re-logging in...")
-                        self._logged_in = False
-                        if self.login():
+                        logger.info("[Auth] Session expired on GET, re-logging in...")
+                        if self._relogin():
                             continue
-                    logger.error("[Auth] Re-login failed")
+                    logger.error("[Auth] Re-login failed on GET")
                     return None
 
                 if resp.status_code == 200:
@@ -298,6 +296,28 @@ class BaseScraper(ABC):
     def _is_login_redirect(self, url: str) -> bool:
         lower = url.lower()
         return "/account/login" in lower or "/login?" in lower
+
+    def _is_session_expired(self, resp: requests.Response) -> bool:
+        """Session hết hạn: redirect login hoặc body chứa OIDC form_post."""
+        url = getattr(resp, "url", "") or ""
+        if self._is_login_redirect(url):
+            return True
+
+        text = (getattr(resp, "text", None) or "")[:4000]
+        lower = text.lower()
+        if "signin-oidc" in lower and "<form" in lower:
+            return True
+        if 'name="code"' in lower or "name='code'" in lower:
+            if "signin" in lower or "oidc" in lower:
+                return True
+
+        return False
+
+    def _relogin(self) -> bool:
+        """Reset session và đăng nhập lại."""
+        self._logged_in = False
+        self.session.cookies.clear()
+        return self.login()
 
     def post(
         self,
@@ -322,11 +342,10 @@ class BaseScraper(ABC):
                     allow_redirects=True,
                 )
 
-                if self._is_login_redirect(resp.url):
+                if self._is_session_expired(resp):
                     if attempt < retry:
                         logger.info("[Auth] Session expired on POST, re-logging in...")
-                        self._logged_in = False
-                        if self.login():
+                        if self._relogin():
                             continue
                     logger.error("[Auth] Re-login failed on POST")
                     return None

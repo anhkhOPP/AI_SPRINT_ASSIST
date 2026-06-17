@@ -82,6 +82,32 @@ class LogworkScraper(BaseScraper):
                 detail="Không thể xác thực với Identity Server",
             )
 
+        last_error: Optional[ScrapingError] = None
+        for auth_attempt in range(2):
+            try:
+                return self._fetch_logwork_data_once(target_date, threshold)
+            except ScrapingError as e:
+                last_error = e
+                detail = (e.detail or "").lower()
+                if auth_attempt == 0 and (
+                    "signin-oidc" in detail
+                    or (e.step == "parse_json" and "json" in str(e).lower())
+                ):
+                    logger.info("[Logwork] Response không hợp lệ, thử đăng nhập lại...")
+                    if self._relogin():
+                        continue
+                raise
+
+        if last_error:
+            raise last_error
+        raise ScrapingError("Không lấy được dữ liệu logwork", step="post_api")
+
+    def _fetch_logwork_data_once(
+        self,
+        target_date: date,
+        threshold: float,
+    ) -> Dict[str, Any]:
+        """Một lần fetch logwork (warmup + POST + parse)."""
         self._warmup_worklog_session()
 
         date_range = self._format_date_range(target_date)

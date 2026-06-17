@@ -14,7 +14,7 @@ import pytest
 from datetime import date
 from unittest.mock import MagicMock
 
-from src.scrapers.base_scraper import ScrapingError
+from src.scrapers.base_scraper import BaseScraper, ScrapingError
 from src.scrapers.logwork_scraper import LogworkScraper
 from src.scrapers.daily_scraper import DailyScraper
 
@@ -42,6 +42,35 @@ def daily(tmp_path, monkeypatch, team_data):
     team_file.write_text(json.dumps(team_data, ensure_ascii=False))
     monkeypatch.chdir(tmp_path)
     return DailyScraper()
+
+
+class TestBaseScraper:
+
+    @pytest.fixture
+    def scraper(self, logwork):
+        return logwork
+
+    def test_is_session_expired_login_url(self, scraper):
+        resp = MagicMock()
+        resp.url = "https://10.0.0.1:8611/account/login"
+        resp.text = "<html></html>"
+        assert scraper._is_session_expired(resp) is True
+
+    def test_is_session_expired_signin_oidc_body(self, scraper):
+        resp = MagicMock()
+        resp.url = "https://10.0.0.1:8618/op_pm/Worklog"
+        resp.text = (
+            "<html><body><form method='post' "
+            "action='https://10.0.0.1:8618/signin-oidc'>"
+            "<input type='hidden' name='code' value='abc'/></form></body></html>"
+        )
+        assert scraper._is_session_expired(resp) is True
+
+    def test_is_session_expired_valid_json(self, scraper):
+        resp = MagicMock()
+        resp.url = "https://10.0.0.1:8618/op_pm/Worklog"
+        resp.text = '{"data": []}'
+        assert scraper._is_session_expired(resp) is False
 
 
 class TestLogworkScraper:
@@ -84,12 +113,15 @@ class TestLogworkScraper:
 
     def test_fetch_raises_on_html_response(self, logwork, monkeypatch):
         monkeypatch.setattr(logwork, "ensure_logged_in", lambda: True)
-        monkeypatch.setattr(logwork, "_warmup_worklog_session", lambda: None)
+        monkeypatch.setattr(logwork, "_relogin", lambda: False)
 
         html_resp = MagicMock()
         html_resp.status_code = 200
         html_resp.headers = {"Content-Type": "text/html"}
-        html_resp.text = "<html><body>Login</body></html>"
+        html_resp.text = (
+            "<html><body><form action='signin-oidc'> failed"
+        )
+        monkeypatch.setattr(logwork, "_warmup_worklog_session", lambda: None)
         monkeypatch.setattr(logwork, "post", lambda *a, **k: html_resp)
 
         with pytest.raises(ScrapingError) as exc:
@@ -97,6 +129,40 @@ class TestLogworkScraper:
 
         assert exc.value.step == "parse_json"
         assert "JSON" in str(exc.value)
+
+    def test_fetch_retries_after_oidc_html(self, logwork, monkeypatch):
+        monkeypatch.setattr(logwork, "ensure_logged_in", lambda: True)
+
+        oidc_resp = MagicMock()
+        oidc_resp.status_code = 200
+        oidc_resp.headers = {"Content-Type": "text/html"}
+        oidc_resp.text = "<form action='signin-oidc'><input name='code'/></form>"
+
+        json_resp = MagicMock()
+        json_resp.status_code = 200
+        json_resp.headers = {"Content-Type": "application/json"}
+        json_resp.json = lambda: {
+            "data": [{"logByUserId": "uid-111", "spentTime": 8.0}]
+        }
+
+        calls = {"post": 0, "relogin": 0}
+
+        def fake_post(*args, **kwargs):
+            calls["post"] += 1
+            return oidc_resp if calls["post"] == 1 else json_resp
+
+        def fake_relogin():
+            calls["relogin"] += 1
+            return True
+
+        monkeypatch.setattr(logwork, "_warmup_worklog_session", lambda: None)
+        monkeypatch.setattr(logwork, "post", fake_post)
+        monkeypatch.setattr(logwork, "_relogin", fake_relogin)
+
+        result = logwork.fetch_logwork_data(date(2026, 6, 16))
+        assert calls["relogin"] == 1
+        assert calls["post"] == 2
+        assert len(result["logged"]) >= 1
 
     def test_fetch_raises_when_worklog_url_missing(self, logwork, monkeypatch):
         logwork.cfg.worklog_url = ""
@@ -159,7 +225,7 @@ class TestDailyScraper:
         monkeypatch.setattr(daily, "ensure_logged_in", lambda: True)
         monkeypatch.setattr(daily, "_find_today_document", lambda d: None)
 
-        mock_resp = type("R", (), {"text": "<html>no daily here</html>"})()
+        mock_resp = type("R", (), {"url": "http://test/print", "text": "<html>no daily here</html>"})()
         monkeypatch.setattr(daily, "get", lambda url: mock_resp)
 
         with pytest.raises(ScrapingError) as exc:
@@ -184,7 +250,7 @@ class TestDailyScraper:
         def fake_get(url):
             calls["n"] += 1
             text = "" if calls["n"] == 1 else good_html
-            return type("R", (), {"text": text})()
+            return type("R", (), {"url": url, "text": text})()
 
         monkeypatch.setattr(daily, "get", fake_get)
 

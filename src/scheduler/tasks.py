@@ -280,9 +280,15 @@ class TaskScheduler:
         try:
             sprint = self.sprint_manager.get_current_sprint()
 
-            # Nếu đã có lịch và chưa đến ngày thì không hỏi lại
+            if not self.sprint_manager.is_sprint_week_ending():
+                logger.info(
+                    f"[Task] Sprint not ending soon (remaining {sprint.days_remaining()} ngày), bỏ qua"
+                )
+                return
+
+            # Nếu đã có lịch (hôm nay hoặc tương lai) thì không hỏi lại
             existing = sprint.get_event("review")
-            if existing and existing.days_until() > 0:
+            if existing and existing.days_until() >= 0:
                 logger.info(f"[Task] Sprint Review already scheduled: {existing.scheduled_date}, bỏ qua")
                 return
 

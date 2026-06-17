@@ -26,6 +26,26 @@ def temp_data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(SprintManager, "DATA_DIR", tmp_path)
     monkeypatch.setattr(SprintManager, "SPRINT_FILE", tmp_path / "sprints.json")
     monkeypatch.setattr(SprintManager, "CURRENT_SPRINT_FILE", tmp_path / "current_sprint.json")
+
+    today = date.today()
+    current_sprint = {
+        "name": "Sprint Test",
+        "start_date": (today - timedelta(days=7)).strftime("%Y-%m-%d"),
+        "end_date": (today + timedelta(days=7)).strftime("%Y-%m-%d"),
+        "state": SprintState.ACTIVE,
+        "goal": "",
+        "team_members": [],
+        "events": [],
+        "metrics": {
+            "planned_points": 0,
+            "completed_points": 0,
+            "planned_tasks": 0,
+            "completed_tasks": 0,
+        },
+    }
+    (tmp_path / "current_sprint.json").write_text(
+        json.dumps(current_sprint), encoding="utf-8"
+    )
     return tmp_path
 
 
@@ -171,3 +191,74 @@ class TestSprintManager:
         event = sprint.get_event("review")
         assert event is not None
         assert event.scheduled_date == future_date
+
+    def test_auto_advance_when_end_date_passed(self, temp_data_dir):
+        yesterday = (date.today() - timedelta(days=1)).strftime("%Y-%m-%d")
+        two_weeks_ago = (date.today() - timedelta(days=14)).strftime("%Y-%m-%d")
+        stale_sprint = {
+            "name": "Sprint 20",
+            "start_date": two_weeks_ago,
+            "end_date": yesterday,
+            "state": SprintState.ACTIVE,
+            "goal": "",
+            "team_members": [],
+            "events": [
+                {
+                    "event_type": "review",
+                    "scheduled_date": yesterday,
+                    "scheduled_time": "14:00",
+                    "meeting_link": "",
+                    "notes": "",
+                    "notified_1day": False,
+                    "notified_3days": False,
+                    "created_by": "PM",
+                    "created_at": "",
+                }
+            ],
+            "metrics": {
+                "planned_points": 0,
+                "completed_points": 0,
+                "planned_tasks": 0,
+                "completed_tasks": 0,
+            },
+        }
+        (temp_data_dir / "current_sprint.json").write_text(
+            json.dumps(stale_sprint), encoding="utf-8"
+        )
+
+        manager = SprintManager()
+        sprint = manager.get_current_sprint()
+
+        assert sprint.name == "Sprint 21"
+        assert sprint.get_event("review") is None
+        assert (temp_data_dir / "sprints.json").exists()
+
+    def test_auto_advance_multiple_sprints(self, temp_data_dir, monkeypatch):
+        monkeypatch.setenv("SPRINT_DURATION_WEEKS", "2")
+        four_weeks_ago = (date.today() - timedelta(days=28)).strftime("%Y-%m-%d")
+        five_weeks_ago = (date.today() - timedelta(days=35)).strftime("%Y-%m-%d")
+        stale_sprint = {
+            "name": "Sprint 18",
+            "start_date": five_weeks_ago,
+            "end_date": four_weeks_ago,
+            "state": SprintState.ACTIVE,
+            "goal": "",
+            "team_members": [],
+            "events": [],
+            "metrics": {
+                "planned_points": 0,
+                "completed_points": 0,
+                "planned_tasks": 0,
+                "completed_tasks": 0,
+            },
+        }
+        (temp_data_dir / "current_sprint.json").write_text(
+            json.dumps(stale_sprint), encoding="utf-8"
+        )
+
+        manager = SprintManager()
+        sprint = manager.get_current_sprint()
+
+        assert sprint.name == "Sprint 20"
+        end = datetime.strptime(sprint.end_date, "%Y-%m-%d").date()
+        assert end >= date.today()

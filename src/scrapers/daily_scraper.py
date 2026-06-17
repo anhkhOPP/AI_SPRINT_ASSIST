@@ -92,6 +92,14 @@ class DailyScraper(BaseScraper):
                 last_detail = "GET Print thất bại hoặc session hết hạn"
                 continue
 
+            if self._is_session_expired(resp):
+                logger.warning("[Daily] Print HTML là trang OIDC, thử đăng nhập lại...")
+                if self._relogin():
+                    resp = self.get(print_url)
+                if not resp or self._is_session_expired(resp):
+                    last_detail = "Session hết hạn, không lấy được Print HTML"
+                    continue
+
             result = self._try_parse_print_html(resp.text, target_date, print_url)
             if result is not None:
                 return result
