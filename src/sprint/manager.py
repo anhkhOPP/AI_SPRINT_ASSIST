@@ -81,6 +81,10 @@ class Sprint:
     team_members: List[str] = None
     events: List[Dict] = None
     metrics: Dict[str, Any] = None
+    sprint_id: str = ""
+    op_pm_name: str = ""
+    sprint_detail_url: str = ""
+    sprint_source_checked_at: str = ""
 
     def __post_init__(self):
         if self.team_members is None:
@@ -141,6 +145,7 @@ class SprintManager:
         self.tz = cfg.schedule.get_tz()
         self.DATA_DIR.mkdir(parents=True, exist_ok=True)
         self._current_sprint: Optional[Sprint] = None
+        self._sprint_file_mtime: float = 0.0
         self._load_or_init()
 
     # ------------------------------------------------------------------
@@ -149,10 +154,33 @@ class SprintManager:
 
     def get_current_sprint(self) -> Sprint:
         """Lấy sprint hiện tại."""
+        self.reload_from_disk()
         if self._current_sprint is None:
             self._load_or_init()
         self._ensure_current_sprint()
         return self._current_sprint
+
+    def reload_from_disk(self) -> None:
+        """Đọc lại current_sprint.json khi file đổi (đồng bộ giữa webhook và scheduler)."""
+        if not self.CURRENT_SPRINT_FILE.exists():
+            return
+
+        try:
+            mtime = self.CURRENT_SPRINT_FILE.stat().st_mtime
+        except OSError:
+            return
+
+        if self._current_sprint is not None and mtime <= self._sprint_file_mtime:
+            return
+
+        try:
+            with open(self.CURRENT_SPRINT_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            self._current_sprint = Sprint.from_dict(data)
+            self._sprint_file_mtime = mtime
+            logger.info(f"[SprintManager] Reloaded sprint: {self._current_sprint.name}")
+        except Exception as e:
+            logger.warning(f"[SprintManager] Error reloading sprint file: {e}")
 
     def update_sprint_event(
         self,
@@ -188,6 +216,30 @@ class SprintManager:
 
         logger.info(f"[SprintManager] Updated {event_type}: {scheduled_date} {scheduled_time}")
         return event
+
+    def set_sprint_source(self, url: str) -> None:
+        """Override sprint_id từ link Sprint/Detail?SId=..."""
+        from src.scrapers.sprint_scraper import SprintScraper
+        sprint_id = SprintScraper.parse_sprint_id_from_url(url)
+        if not sprint_id:
+            raise ValueError("Không parse được SId từ URL")
+        sprint = self.get_current_sprint()
+        sprint.sprint_id = sprint_id
+        sprint.sprint_detail_url = url.strip()
+        sprint.sprint_source_checked_at = datetime.now(self.tz).strftime("%Y-%m-%d %H:%M")
+        self._save_current_sprint()
+        logger.info(f"[SprintManager] Set sprint source: {sprint_id}")
+
+    def sync_op_pm_sprint(self, sprint_row: Dict[str, Any]) -> None:
+        """Cập nhật sprint_id/op_pm_name từ auto-detect."""
+        sprint = self.get_current_sprint()
+        sprint.sprint_id = sprint_row.get("sprint_id", "")
+        sprint.op_pm_name = sprint_row.get("name", "")
+        sprint.sprint_source_checked_at = datetime.now(self.tz).strftime("%Y-%m-%d %H:%M")
+        if sprint.sprint_id:
+            base = get_config().internal.base_url.rstrip("/")
+            sprint.sprint_detail_url = f"{base}/Sprint/Detail?SId={sprint.sprint_id}"
+        self._save_current_sprint()
 
     def advance_sprint(self) -> Sprint:
         """
@@ -284,6 +336,18 @@ class SprintManager:
         remaining = sprint.days_remaining()
         return 0 <= remaining <= 7
 
+    def is_first_monday_of_sprint(self) -> bool:
+        """True nếu hôm nay là Thứ 2 và nằm trong 7 ngày đầu của sprint."""
+        sprint = self.get_current_sprint()
+        try:
+            start = datetime.strptime(sprint.start_date, "%Y-%m-%d").date()
+        except Exception:
+            return False
+        today = today_vn()
+        if today.weekday() != 0:  # 0 = Monday
+            return False
+        return 0 <= (today - start).days <= 6
+
     def get_sprint_stats(self) -> Dict[str, Any]:
         """Lấy thống kê sprint hiện tại."""
         sprint = self.get_current_sprint()
@@ -322,6 +386,7 @@ class SprintManager:
                 with open(self.CURRENT_SPRINT_FILE) as f:
                     data = json.load(f)
                     self._current_sprint = Sprint.from_dict(data)
+                    self._sprint_file_mtime = self.CURRENT_SPRINT_FILE.stat().st_mtime
                     logger.info(f"[SprintManager] Loaded sprint: {self._current_sprint.name}")
                     self._ensure_current_sprint()
                     return
@@ -360,6 +425,7 @@ class SprintManager:
         try:
             with open(self.CURRENT_SPRINT_FILE, "w", encoding="utf-8") as f:
                 json.dump(self._current_sprint.to_dict(), f, ensure_ascii=False, indent=2)
+            self._sprint_file_mtime = self.CURRENT_SPRINT_FILE.stat().st_mtime
         except Exception as e:
             logger.error(f"[SprintManager] Error saving sprint: {e}")
 

@@ -9,8 +9,15 @@ os.environ.setdefault("INTERNAL_USERNAME", "testuser")
 os.environ.setdefault("INTERNAL_PASSWORD", "testpass")
 
 import pytest
-from src.bot.webhook_server import _parse_event_command, _help_text, handle_pm_message
 from unittest.mock import patch, MagicMock
+
+from src.bot.webhook_server import (
+    app,
+    _parse_event_command,
+    _help_text,
+    handle_pm_message,
+    _chat_response,
+)
 
 
 class TestParseEventCommand:
@@ -80,3 +87,23 @@ class TestHandlePmMessage:
         reply = handle_pm_message("/sprint", "PM")
         assert "Sprint 19" in reply
         assert "4" in reply
+
+
+class TestChatResponse:
+
+    def test_addon_response_format(self):
+        with app.app_context():
+            resp, code = _chat_response("Xin chào", is_addon=True)
+            assert code == 200
+            data = resp.get_json()
+            message = (
+                data["hostAppDataAction"]["chatDataAction"]
+                ["createMessageAction"]["message"]["text"]
+            )
+            assert message == "Xin chào"
+
+    def test_chat_app_response_format(self):
+        with app.app_context():
+            resp, code = _chat_response("Hello", is_addon=False)
+            assert code == 200
+            assert resp.get_json() == {"text": "Hello"}

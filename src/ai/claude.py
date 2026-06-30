@@ -7,7 +7,7 @@ Model khuyến nghị: claude-haiku-4-5 (nhanh, rẻ) hoặc claude-sonnet-4-5 (
 import json
 import re
 import time
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Any
 
 import requests
 from loguru import logger
@@ -99,10 +99,71 @@ Yêu cầu:
         return self._call_api(prompt)
 
     # ------------------------------------------------------------------
+    # Tính năng 3: Review logwork tuần
+    # ------------------------------------------------------------------
+
+    def summarize_weekly_logwork(
+        self,
+        weekly_data: Dict[str, Any],
+        sprint_name: str,
+    ) -> Optional[str]:
+        if not self.enabled:
+            return None
+
+        import json as _json
+        content = _json.dumps(weekly_data, ensure_ascii=False, indent=2)
+
+        prompt = f"""Bạn là Scrum Master AI. Phân tích log work tuần vừa qua.
+
+Sprint: {sprint_name}
+Tuần: {weekly_data.get('week_label', '')}
+
+Dữ liệu:
+{content}
+
+Báo cáo tiếng Việt, ngắn gọn:
+- Ai log đủ / ai thiếu
+- Ngày nào thiếu, thiếu bao nhiêu giờ
+- Điểm bất thường
+
+Tối đa 15 dòng, markdown, emoji phù hợp."""
+
+        return self._call_api(prompt, max_tokens=800)
+
+    def analyze_logwork_insight(
+        self,
+        detail_data: Dict[str, Any],
+        sprint_progress: Dict[str, Any],
+        daily_data: Dict[str, Any],
+        checklist_text: str,
+        sprint_name: str,
+    ) -> Optional[str]:
+        if not self.enabled:
+            return None
+
+        import json as _json
+        prompt = f"""Bạn là Scrum Master AI. Phân tích log work cuối ngày.
+
+Sprint: {sprint_name}
+CHECKLIST:
+{checklist_text}
+
+Log work: {_json.dumps(detail_data, ensure_ascii=False)[:6000]}
+Sprint progress: {_json.dumps(sprint_progress, ensure_ascii=False)[:3000]}
+Daily: {_json.dumps(daily_data, ensure_ascii=False)[:2000]}
+
+Báo cáo tiếng Việt: (1) burndown/tiến độ (2) nhận định 2-3 rủi ro nổi bật nhất kèm gợi ý.
+LƯU Ý: danh sách chi tiết task xấu (trễ deadline/vượt-thiếu estimate/US thiếu evidence)
+sẽ được hệ thống tự liệt kê bên dưới — ĐỪNG liệt kê lại từng task, chỉ nhận định tổng quan.
+Tối đa 12 dòng."""
+
+        return self._call_api(prompt, max_tokens=1000)
+
+    # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
 
-    def _call_api(self, prompt: str, retry: int = 3) -> Optional[str]:
+    def _call_api(self, prompt: str, retry: int = 3, max_tokens: int = 500) -> Optional[str]:
         """Gọi Claude API với retry khi bị rate limit."""
         headers = {
             "x-api-key": self.api_key,
@@ -111,7 +172,7 @@ Yêu cầu:
         }
         payload = {
             "model": self.model,
-            "max_tokens": 500,
+            "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": prompt}],
         }
 

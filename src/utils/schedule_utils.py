@@ -8,7 +8,7 @@ Quy tắc:
 - CN: nghỉ
 """
 from datetime import date, datetime, timedelta
-from typing import Tuple
+from typing import Tuple, List
 import os
 
 from config import get_config
@@ -142,6 +142,32 @@ class WorkdayCalendar:
         if today is None:
             today = today_vn()
         return cls.is_workday(today)
+
+    @classmethod
+    def get_previous_work_week(
+        cls, reference: date = None
+    ) -> Tuple[date, date, List[date]]:
+        """
+        Tuần calendar trước (T2–CN) và danh sách ngày làm việc trong tuần đó.
+
+        Returns:
+            (week_start, week_end, workdays)
+        """
+        if reference is None:
+            reference = today_vn()
+
+        this_monday = reference - timedelta(days=reference.weekday())
+        week_start = this_monday - timedelta(days=7)
+        week_end = week_start + timedelta(days=6)
+
+        workdays: List[date] = []
+        d = week_start
+        while d <= week_end:
+            if cls.is_workday(d):
+                workdays.append(d)
+            d += timedelta(days=1)
+
+        return week_start, week_end, workdays
 
     @classmethod
     def describe_day(cls, d: date) -> str:

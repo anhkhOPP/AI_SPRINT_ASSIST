@@ -262,3 +262,77 @@ class TestSprintManager:
         assert sprint.name == "Sprint 20"
         end = datetime.strptime(sprint.end_date, "%Y-%m-%d").date()
         assert end >= date.today()
+
+    def test_reload_from_disk_picks_up_external_change(self, temp_data_dir):
+        manager = SprintManager()
+        assert manager.get_current_sprint().name == "Sprint Test"
+
+        today = date.today()
+        updated = {
+            "name": "Sprint 21",
+            "start_date": (today - timedelta(days=7)).strftime("%Y-%m-%d"),
+            "end_date": (today + timedelta(days=7)).strftime("%Y-%m-%d"),
+            "state": SprintState.ACTIVE,
+            "goal": "",
+            "team_members": [],
+            "events": [],
+            "metrics": {
+                "planned_points": 0,
+                "completed_points": 0,
+                "planned_tasks": 0,
+                "completed_tasks": 0,
+            },
+        }
+        (temp_data_dir / "current_sprint.json").write_text(
+            json.dumps(updated), encoding="utf-8"
+        )
+
+        manager.reload_from_disk()
+        assert manager.get_current_sprint().name == "Sprint 21"
+
+    def _write_sprint_start(self, temp_data_dir, start_date: str):
+        today = date.today()
+        data = {
+            "name": "Sprint Test",
+            "start_date": start_date,
+            "end_date": (today + timedelta(days=14)).strftime("%Y-%m-%d"),
+            "state": SprintState.ACTIVE,
+            "goal": "",
+            "team_members": [],
+            "events": [],
+            "metrics": {
+                "planned_points": 0,
+                "completed_points": 0,
+                "planned_tasks": 0,
+                "completed_tasks": 0,
+            },
+        }
+        (temp_data_dir / "current_sprint.json").write_text(
+            json.dumps(data), encoding="utf-8"
+        )
+
+    def test_is_first_monday_of_sprint_true(self, temp_data_dir):
+        """Thứ 2 trong tuần đầu sprint → True."""
+        monday = date(2026, 6, 29)  # Monday
+        self._write_sprint_start(temp_data_dir, monday.strftime("%Y-%m-%d"))
+        manager = SprintManager()
+        with patch("src.sprint.manager.today_vn", return_value=monday):
+            assert manager.is_first_monday_of_sprint() is True
+
+    def test_is_first_monday_of_sprint_second_week_false(self, temp_data_dir):
+        """Thứ 2 tuần thứ 2 của sprint → False."""
+        start = date(2026, 6, 22)  # Monday week 1
+        second_monday = date(2026, 6, 29)  # Monday week 2 (7 days later)
+        self._write_sprint_start(temp_data_dir, start.strftime("%Y-%m-%d"))
+        manager = SprintManager()
+        with patch("src.sprint.manager.today_vn", return_value=second_monday):
+            assert manager.is_first_monday_of_sprint() is False
+
+    def test_is_first_monday_of_sprint_not_monday_false(self, temp_data_dir):
+        """Không phải Thứ 2 → False dù trong tuần đầu sprint."""
+        start = date(2026, 6, 29)
+        tuesday = date(2026, 6, 30)
+        self._write_sprint_start(temp_data_dir, start.strftime("%Y-%m-%d"))
+        manager = SprintManager()
+        with patch("src.sprint.manager.today_vn", return_value=tuesday):
+            assert manager.is_first_monday_of_sprint() is False

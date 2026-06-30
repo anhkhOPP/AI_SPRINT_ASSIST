@@ -1,6 +1,6 @@
 from .gemini import GeminiAI
 from .claude import ClaudeAI
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Any
 
 
 class AIClient:
@@ -47,6 +47,39 @@ class AIClient:
             from loguru import logger
             logger.info("[AI] Gemini failed → switching to Claude")
             result = self._claude.summarize_daily(entries, sprint_name, days_remaining)
+        return result
+
+    def summarize_weekly_logwork(
+        self,
+        weekly_data: Dict[str, Any],
+        sprint_name: str,
+    ) -> Optional[str]:
+        """Review logwork tuần. Gemini trước, Claude nếu lỗi."""
+        result = self._try_gemini("summarize_weekly_logwork", weekly_data, sprint_name)
+        if result is None and self._claude:
+            from loguru import logger
+            logger.info("[AI] Gemini failed → switching to Claude")
+            result = self._claude.summarize_weekly_logwork(weekly_data, sprint_name)
+        return result
+
+    def analyze_logwork_insight(
+        self,
+        detail_data: Dict[str, Any],
+        sprint_progress: Dict[str, Any],
+        daily_data: Dict[str, Any],
+        checklist_text: str,
+        sprint_name: str,
+    ) -> Optional[str]:
+        result = self._try_gemini(
+            "analyze_logwork_insight",
+            detail_data, sprint_progress, daily_data, checklist_text, sprint_name,
+        )
+        if result is None and self._claude:
+            from loguru import logger
+            logger.info("[AI] Gemini failed → switching to Claude")
+            result = self._claude.analyze_logwork_insight(
+                detail_data, sprint_progress, daily_data, checklist_text, sprint_name,
+            )
         return result
 
     def _try_gemini(self, method: str, *args):

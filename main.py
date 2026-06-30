@@ -15,6 +15,8 @@ Các task_id để test:
   ask_review      - Hỏi PM lịch Sprint Review (DM)
   ask_planning    - Hỏi PM lịch Sprint Planning (DM)
   review_prep     - Sprint Review prep reminder
+  tag_missing     - Nhắc người chưa log (preview → PM)
+  logwork_insight - AI insight logwork cuối ngày (preview → PM)
 """
 import sys
 import time

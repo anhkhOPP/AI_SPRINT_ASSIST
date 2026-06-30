@@ -33,6 +33,10 @@ def logwork(tmp_path, monkeypatch, team_data):
     team_file = tmp_path / "team.json"
     team_file.write_text(json.dumps(team_data, ensure_ascii=False))
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("INTERNAL_WORKLOG_URL", "https://10.0.0.1:8618/op_pm/Worklog?fav=test")
+    monkeypatch.setenv("INTERNAL_WORKLOG_WEEKLY_URL", "https://10.0.0.1:8618/op_pm/Worklog?Fav=weekly")
+    from config import reload_config
+    reload_config()
     return LogworkScraper()
 
 
@@ -76,7 +80,8 @@ class TestBaseScraper:
 class TestLogworkScraper:
 
     def test_build_api_url_preserves_path(self, logwork):
-        assert logwork.api_url == "https://10.0.0.1:8618/op_pm/Worklog"
+        url = logwork._build_api_url("https://10.0.0.1:8618/op_pm/Worklog?fav=test")
+        assert url == "https://10.0.0.1:8618/op_pm/Worklog"
 
     def test_parse_api_response_logged(self, logwork):
         api_data = {
@@ -121,7 +126,7 @@ class TestLogworkScraper:
         html_resp.text = (
             "<html><body><form action='signin-oidc'> failed"
         )
-        monkeypatch.setattr(logwork, "_warmup_worklog_session", lambda: None)
+        monkeypatch.setattr(logwork, "_warmup_worklog_session", lambda *a, **k: None)
         monkeypatch.setattr(logwork, "post", lambda *a, **k: html_resp)
 
         with pytest.raises(ScrapingError) as exc:
@@ -155,7 +160,7 @@ class TestLogworkScraper:
             calls["relogin"] += 1
             return True
 
-        monkeypatch.setattr(logwork, "_warmup_worklog_session", lambda: None)
+        monkeypatch.setattr(logwork, "_warmup_worklog_session", lambda *a, **k: None)
         monkeypatch.setattr(logwork, "post", fake_post)
         monkeypatch.setattr(logwork, "_relogin", fake_relogin)
 
@@ -190,6 +195,281 @@ class TestLogworkScraper:
         assert params["ws"] == "ws-1"
         assert params["pId"] == "pid-1"
         assert params["cId"] == "cid-1"
+
+    def test_parse_weekly_response_groups_by_log_time(self, logwork):
+        week_start = date(2026, 6, 9)
+        week_end = date(2026, 6, 13)
+        workdays = [date(2026, 6, d) for d in range(9, 14)]
+
+        api_data = {
+            "data": [
+                {
+                    "logByUserId": "uid-111",
+                    "spentTime": 7.5,
+                    "logTime": "2026-06-09T08:00:00",
+                },
+                {
+                    "logByUserId": "uid-111",
+                    "spentTime": 7.5,
+                    "logTime": "2026-06-10T08:00:00",
+                },
+                {
+                    "logByUserId": "uid-111",
+                    "spentTime": 7.5,
+                    "logTime": "2026-06-11T08:00:00",
+                },
+                {
+                    "logByUserId": "uid-111",
+                    "spentTime": 7.5,
+                    "logTime": "2026-06-12T08:00:00",
+                },
+                {
+                    "logByUserId": "uid-111",
+                    "spentTime": 7.5,
+                    "logTime": "2026-06-13T08:00:00",
+                },
+                {
+                    "logByUserId": "uid-222",
+                    "spentTime": 3.0,
+                    "logTime": "2026-06-09",
+                },
+            ]
+        }
+        result = logwork._parse_weekly_response(
+            api_data, week_start, week_end, workdays
+        )
+
+        assert result["week_label"].startswith("09/06")
+        by_name = {m["name"]: m for m in result["members"]}
+        assert by_name["Nguyen Van A"]["missing_days"] == []
+        assert by_name["Tran Thi B"]["missing_days"] != []
+        assert result["summary"]["fully_compliant"] == 1
+        assert result["summary"]["partial"] == 2
+
+    def test_parse_weekly_response_missing_all_days(self, logwork):
+        week_start = date(2026, 6, 9)
+        week_end = date(2026, 6, 13)
+        workdays = [date(2026, 6, d) for d in range(9, 14)]
+        result = logwork._parse_weekly_response(
+            {"data": []}, week_start, week_end, workdays
+        )
+        assert result["summary"]["fully_compliant"] == 0
+        assert result["summary"]["no_log_days"] == len(workdays) * len(logwork.team)
+
+    def test_format_date_range_week(self, logwork):
+        start = date(2026, 6, 9)
+        end = date(2026, 6, 15)
+        assert "Jun/2026" in logwork._format_date_range(start, end)
+        assert " - " in logwork._format_date_range(start, end)
+
+    def test_parse_detail_response_estimate_and_overdue(self, logwork):
+        api_data = {
+            "data": [{
+                "logByUserId": "uid-111",
+                "spentTime": 4.0,
+                "projectName": "Proj",
+                "notes": "done work",
+                "activityTypeEnum": {"name": "Development"},
+                "issue": {
+                    "title": "Task Alpha",
+                    "totalSpentTime": 12.0,
+                    "estimateHours": 8.0,
+                    "percentDone": 50,
+                    "status": 4,
+                    "dueDate": "2026-06-01",
+                    "sprintId": "sprint-1",
+                },
+            }],
+        }
+        target = date(2026, 6, 27)
+        result = logwork._parse_detail_response(api_data, target)
+        assert result["members"][0]["total_today"] == 4.0
+        task = result["members"][0]["tasks"][0]
+        assert task["title"] == "Task Alpha"
+        assert task["estimate"] == 8.0
+        assert task["due_date"] == "2026-06-01"
+
+
+class TestSprintScraper:
+    def test_resolve_current_sprint_picks_latest_by_prefix(self, tmp_path, monkeypatch, team_data):
+        import json
+        from src.scrapers.sprint_scraper import SprintScraper
+
+        team_file = tmp_path / "team.json"
+        team_file.write_text(json.dumps(team_data, ensure_ascii=False))
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("SPRINT_NAME_PREFIX", "iPortal - MA Sprint")
+        from config import reload_config
+        reload_config()
+
+        scraper = SprintScraper()
+        scraper.sprint_prefix = "iPortal - MA Sprint"
+        monkeypatch.setattr(scraper, "ensure_logged_in", lambda: True)
+        monkeypatch.setattr(scraper, "get", lambda url: MagicMock(status_code=200))
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "data": [
+                {"id": "old", "name": "iPortal - MA Sprint 20", "startDate": "2026-06-01"},
+                {"id": "cur", "name": "iPortal - MA Sprint 22", "startDate": "2026-06-22"},
+                {"id": "other", "name": "Other Team Sprint 5", "startDate": "2026-06-20"},
+            ],
+        }
+        monkeypatch.setattr(scraper, "post", lambda *a, **k: mock_resp)
+
+        row = scraper.resolve_current_sprint(date(2026, 6, 27))
+        assert row["sprint_id"] == "cur"
+        assert "22" in row["name"]
+
+    def test_build_sprint_progress_burndown_behind(self, tmp_path, monkeypatch, team_data):
+        import json
+        from src.scrapers.sprint_scraper import SprintScraper
+
+        team_file = tmp_path / "team.json"
+        team_file.write_text(json.dumps(team_data, ensure_ascii=False))
+        monkeypatch.chdir(tmp_path)
+        scraper = SprintScraper()
+
+        sprint_row = {
+            "sprint_id": "s1",
+            "name": "Sprint 22",
+            "total_issues": 10,
+            "completed_issues": 2,
+            "percent_done": 20,
+            "total_points": 50,
+            "total_estimate_hours": 80,
+            "total_spent_time": 30,
+        }
+        tasks = [
+            {"title": "T1", "percent_done": 50, "assignee_name": "A", "due_date": "2026-06-01"},
+            {"title": "T2", "percent_done": 0, "estimate": 0, "assignee_name": "B"},
+        ]
+        progress = scraper.build_sprint_progress(
+            sprint_row, tasks, days_remaining=5, days_total=10, review_in_days=2,
+        )
+        assert progress["status"] in ("behind", "on_track", "ahead")
+        assert progress["needed_per_day"] >= 1
+        assert len(progress["overdue"]) >= 1
+        assert len(progress["no_estimate"]) >= 1
+
+    def test_us_evidence_only_when_done(self, tmp_path, monkeypatch, team_data):
+        import json
+        from src.scrapers.sprint_scraper import SprintScraper
+
+        team_file = tmp_path / "team.json"
+        team_file.write_text(json.dumps(team_data, ensure_ascii=False))
+        monkeypatch.chdir(tmp_path)
+        scraper = SprintScraper()
+
+        sprint_row = {"sprint_id": "s1", "name": "Sprint 22", "total_issues": 3}
+        stories = [
+            # US Done, additionalInfo trống -> cảnh báo thiếu evidence
+            {"id": "u1", "name": "US Done Trống", "status": 8, "additionalInfo": "<p>&nbsp;</p>"},
+            # US Done, có additionalInfo -> KHÔNG cảnh báo
+            {"id": "u2", "name": "US Done Đủ", "status": 8, "additionalInfo": "<p>Đã nghiệm thu</p>"},
+            # US chưa Done, trống -> KHÔNG cảnh báo
+            {"id": "u3", "name": "US Chưa Done", "status": 2, "additionalInfo": ""},
+        ]
+        progress = scraper.build_sprint_progress(
+            sprint_row, tasks=[], days_remaining=5, days_total=10, stories=stories,
+        )
+        titles = [x["title"] for x in progress["us_no_evidence"]]
+        assert titles == ["US Done Trống"]
+        kinds = [b["kind"] for b in progress["bad_tasks"]]
+        assert kinds.count("us_no_evidence") == 1
+
+    def test_status_aware_done_in_progress(self, tmp_path, monkeypatch, team_data):
+        import json
+        from src.scrapers.sprint_scraper import SprintScraper
+
+        team_file = tmp_path / "team.json"
+        team_file.write_text(json.dumps(team_data, ensure_ascii=False))
+        monkeypatch.chdir(tmp_path)
+        scraper = SprintScraper()
+
+        # Team để percent_done 0/100, phân biệt qua status
+        tasks = [
+            {"title": "Done task", "status": 8, "percent_done": 0, "assignee_name": "A"},
+            {"title": "Doing task", "status": 2, "percent_done": 0, "assignee_name": "A"},
+            {"title": "Cancelled", "status": 16, "percent_done": 0, "assignee_name": "A"},
+        ]
+        progress = scraper.build_sprint_progress(
+            {"sprint_id": "s", "name": "S"}, tasks, days_remaining=5, days_total=10,
+        )
+        member_a = next(m for m in progress["by_member"] if m["name"] == "A")
+        assert member_a["done"] == 1
+        assert member_a["in_progress"] == 1
+
+
+class TestCapacityScraper:
+    CAPACITY_HTML = """
+    <table>
+      <tr><th>Member</th><th>23/06</th><th>24/06</th><th>27/06</th></tr>
+      <tr><td>Kiều Hoàng Anh</td><td>8</td><td>8</td><td>4</td></tr>
+      <tr><td>Phạm Chí Thành</td><td>8</td><td>8</td><td>0</td></tr>
+    </table>
+    """
+
+    @pytest.fixture
+    def cap_scraper(self, tmp_path, monkeypatch, team_data):
+        import json
+        team_file = tmp_path / "team.json"
+        team_file.write_text(json.dumps([
+            {"name": "Kiều Hoàng Anh", "uid": "u1"},
+            {"name": "Phạm Chí Thành", "uid": "u2"},
+        ], ensure_ascii=False))
+        monkeypatch.chdir(tmp_path)
+        from src.scrapers.capacity_scraper import CapacityScraper
+        return CapacityScraper()
+
+    def test_parse_capacity_table(self, cap_scraper):
+        from src.scrapers.capacity_scraper import CapacityMap
+        ref = date(2026, 6, 27)
+        cmap = cap_scraper._parse_capacity_from_html(self.CAPACITY_HTML, ref)
+        assert cmap is not None
+        assert cmap.capacity("Kiều Hoàng Anh", date(2026, 6, 27)) == 4
+        assert cmap.capacity("Phạm Chí Thành", date(2026, 6, 27)) == 0
+        assert cmap.is_on_leave("Phạm Chí Thành", date(2026, 6, 27))
+        assert cmap.required_hours("Kiều Hoàng Anh", date(2026, 6, 27), 7.5) == 3.75
+        assert cmap.required_hours("Kiều Hoàng Anh", date(2026, 6, 23), 7.5) == 7.5
+
+    def test_logwork_with_capacity_on_leave(self, logwork):
+        from src.scrapers.capacity_scraper import CapacityMap
+        team = [
+            {"name": "Nguyen Van A", "uid": "uid-111"},
+            {"name": "Tran Thi B", "uid": "uid-222"},
+        ]
+        data = {
+            "Nguyen Van A": {"2026-06-27": 0},
+            "Tran Thi B": {"2026-06-27": 4},
+        }
+        cmap = CapacityMap(data, team, 7.5)
+        api_data = {
+            "data": [
+                {"logByUserId": "uid-111", "spentTime": 0},
+                {"logByUserId": "uid-222", "spentTime": 4.0},
+            ]
+        }
+        result = logwork._parse_api_response(
+            api_data, date(2026, 6, 27), 7.5, cmap,
+        )
+        assert len(result["on_leave"]) == 1
+        assert result["on_leave"][0]["name"] == "Nguyen Van A"
+        assert len(result["logged"]) == 1
+        assert result["logged"][0]["name"] == "Tran Thi B"
+
+    def test_logwork_capacity_half_day_fail(self, logwork):
+        from src.scrapers.capacity_scraper import CapacityMap
+        team = [{"name": "Nguyen Van A", "uid": "uid-111"}]
+        cmap = CapacityMap({"Nguyen Van A": {"2026-06-27": 4}}, team, 7.5)
+        api_data = {"data": [{"logByUserId": "uid-111", "spentTime": 3.0}]}
+        result = logwork._parse_api_response(
+            api_data, date(2026, 6, 27), 7.5, cmap,
+        )
+        missing_a = [m for m in result["missing"] if m["name"] == "Nguyen Van A"]
+        assert len(missing_a) == 1
+        assert missing_a[0]["required"] == 3.75
 
 
 class TestDailyScraper:

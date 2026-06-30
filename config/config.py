@@ -68,11 +68,29 @@ class InternalSiteConfig:
     worklog_url: str = field(
         default_factory=lambda: _get("INTERNAL_WORKLOG_URL")
     )
+    worklog_weekly_url: str = field(
+        default_factory=lambda: _get("INTERNAL_WORKLOG_WEEKLY_URL")
+    )
     daily_parent_url: str = field(
         default_factory=lambda: _get("INTERNAL_DAILY_PARENT_URL")
     )
     logwork_min_hours: float = field(
         default_factory=lambda: float(_get("LOGWORK_MIN_HOURS", "7.5"))
+    )
+    sprint_name_prefix: str = field(
+        default_factory=lambda: _get("SPRINT_NAME_PREFIX", "iPortal - MA Sprint")
+    )
+    sprint_list_url: str = field(
+        default_factory=lambda: _get(
+            "SPRINT_LIST_URL",
+            "https://10.36.36.63:8618/op_pm/Sprint?isNewSprint=true",
+        )
+    )
+    wip_limit_per_person: int = field(
+        default_factory=lambda: int(_get("WIP_LIMIT_PER_PERSON", "3"))
+    )
+    wip_aging_days: int = field(
+        default_factory=lambda: int(_get("WIP_AGING_DAYS", "2"))
     )
 
     def get_login_url(self) -> str:
@@ -108,6 +126,24 @@ class ScheduleConfig:
     )
     sprint_planning_ask_time: str = field(
         default_factory=lambda: _get("SPRINT_PLANNING_ASK_TIME", "09:00")
+    )
+    weekly_logwork_review_time: str = field(
+        default_factory=lambda: _get("WEEKLY_LOGWORK_REVIEW_TIME", "09:00")
+    )
+    logwork_tag_missing_time: str = field(
+        default_factory=lambda: _get("LOGWORK_TAG_MISSING_TIME", "17:45")
+    )
+    logwork_insight_time: str = field(
+        default_factory=lambda: _get("LOGWORK_INSIGHT_TIME", "18:00")
+    )
+    saturday_tag_missing_time: str = field(
+        default_factory=lambda: _get("SATURDAY_TAG_MISSING_TIME", "12:15")
+    )
+    saturday_insight_time: str = field(
+        default_factory=lambda: _get("SATURDAY_INSIGHT_TIME", "12:30")
+    )
+    logwork_tag_interval_min: int = field(
+        default_factory=lambda: int(_get("LOGWORK_TAG_INTERVAL_MIN", "5"))
     )
 
     def get_tz(self) -> pytz.BaseTzInfo:
@@ -199,3 +235,11 @@ def get_config() -> AppConfig:
     if _instance is None:
         _instance = AppConfig()
     return _instance
+
+
+def reload_config() -> AppConfig:
+    """Nạp lại .env — dùng sau khi sửa cấu hình hoặc trước mỗi webhook request."""
+    global _instance
+    load_dotenv(override=True)
+    _instance = None
+    return get_config()

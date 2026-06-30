@@ -17,18 +17,57 @@ from datetime import datetime
 from flask import Flask, request, jsonify
 from loguru import logger
 
-from config import get_config
+from config import get_config, reload_config
 
 app = Flask(__name__)
 _sprint_manager = None
 
 
 def get_sprint_manager():
+    """Sprint manager dùng chung; luôn sync file trước khi xử lý webhook."""
     global _sprint_manager
     if _sprint_manager is None:
         from src.sprint.manager import SprintManager
         _sprint_manager = SprintManager()
+    else:
+        _sprint_manager.reload_from_disk()
+        _sprint_manager._ensure_current_sprint()
     return _sprint_manager
+
+
+def _space_id_from_url(url: str) -> str:
+    match = re.search(r"spaces/([^/?]+)", url or "")
+    return match.group(1) if match else "unknown"
+
+
+def _chat_response(text: str, *, is_addon: bool = True):
+    """
+    Trả lời trong space đang chat.
+
+    Google Workspace Add-on yêu cầu hostAppDataAction, không chấp nhận {"text": "..."}.
+    """
+    if is_addon:
+        return jsonify({
+            "hostAppDataAction": {
+                "chatDataAction": {
+                    "createMessageAction": {
+                        "message": {"text": text},
+                    }
+                }
+            }
+        }), 200
+    return jsonify({"text": text}), 200
+
+
+def _announce_to_team(bot, message: str) -> bool:
+    """Thông báo lịch họp vào space nhóm (GOOGLE_CHAT_WEBHOOK_URL)."""
+    cfg = get_config()
+    space_id = _space_id_from_url(cfg.google_chat.group_webhook_url)
+    logger.info(f"[Webhook] Thông báo nhóm → space/{space_id}")
+    ok = bot.send_group(message)
+    if not ok:
+        logger.error(f"[Webhook] Không gửi được thông báo vào space/{space_id}")
+    return ok
 
 
 # ------------------------------------------------------------------
@@ -54,6 +93,12 @@ def handle_pm_message(text: str, sender: str) -> str:
 
     if text.lower().startswith("/set_planning"):
         return _cmd_set_planning(text, sender)
+
+    if text.lower().startswith("/set_sprint_us"):
+        return _cmd_set_sprint_us(text)
+
+    if "Sprint/Detail" in text and "SId=" in text:
+        return _cmd_set_sprint_us(f"/set_sprint_us {text}")
 
     # Thử dùng AI để hiểu ngôn ngữ tự nhiên
     return _handle_natural_language(text, sender)
@@ -147,7 +192,7 @@ def _cmd_set_review(text: str, sender: str) -> str:
     announce_msg = MessageTemplates.announce_sprint_event(
         sprint.name, "review", event_date, event_time, meeting_link, meeting_room
     )
-    bot.send_group(announce_msg)
+    _announce_to_team(bot, announce_msg)
 
     logger.info(f"[Webhook] Đã lưu Sprint Review: {event_date} {event_time}")
     return confirm_msg
@@ -182,7 +227,7 @@ def _cmd_set_planning(text: str, sender: str) -> str:
     announce_msg = MessageTemplates.announce_sprint_event(
         sprint.name, "planning", event_date, event_time, meeting_link
     )
-    bot.send_group(announce_msg)
+    _announce_to_team(bot, announce_msg)
 
     logger.info(f"[Webhook] Đã lưu Sprint Planning: {event_date} {event_time}")
     return confirm_msg
@@ -207,6 +252,24 @@ def _cmd_sprint_info() -> str:
     )
 
 
+def _cmd_set_sprint_us(text: str) -> str:
+    """Override sprint_id từ link Sprint/Detail."""
+    parts = text.split(None, 1)
+    if len(parts) < 2:
+        return "❌ Dùng: `/set_sprint_us https://.../Sprint/Detail?SId=...`"
+    url = parts[1].strip()
+    try:
+        get_sprint_manager().set_sprint_source(url)
+        sprint = get_sprint_manager().get_current_sprint()
+        return (
+            f"✅ *Đã lưu sprint source!*\n\n"
+            f"SId: `{sprint.sprint_id}`\n"
+            f"URL: {sprint.sprint_detail_url}"
+        )
+    except Exception as e:
+        return f"❌ Không lưu được sprint source: {e}"
+
+
 def _help_text() -> str:
     return (
         "📖 *Trợ giúp AI Sprint Assistant*\n\n"
@@ -214,6 +277,8 @@ def _help_text() -> str:
         "→ Lưu lịch Sprint Review, bot tự nhắc nhóm chuẩn bị\n\n"
         "`/set_planning DD/MM HH:MM [link]`\n"
         "→ Lưu lịch Sprint Planning, bot thông báo nhóm\n\n"
+        "`/set_sprint_us <link Sprint/Detail>`\n"
+        "→ (Tùy chọn) Override SId sprint op_pm\n\n"
         "`/sprint`\n"
         "→ Xem thông tin sprint hiện tại\n\n"
         "`/help`\n"
@@ -283,6 +348,7 @@ def _parse_event_command(text: str):
 @app.route("/webhook", methods=["POST"])
 def webhook():
     """Endpoint nhận events từ Google Chat."""
+    reload_config()
     cfg = get_config()
 
     # Xác thực token (nếu cấu hình)
@@ -302,18 +368,21 @@ def webhook():
     # 1. Chat App: {"type": "MESSAGE", "message": {...}, "user": {...}}
     # 2. GSuite Add-on: {"chat": {"eventType": "MESSAGE", "message": {...}, "user": {...}}}
     chat_data = event.get("chat", {})
+    is_addon = bool(chat_data)
+    user_obj = chat_data.get("user", {}) if chat_data else event.get("user", {})
     if chat_data:
-        # GSuite Add-on format:
-        # chat.user, chat.eventTime, chat.messagePayload.message.text
-        sender = chat_data.get("user", {}).get("displayName", "PM")
+        sender = user_obj.get("displayName", "PM")
         payload = chat_data.get("messagePayload", {})
-        message_obj = payload.get("message", payload)  # fallback: dùng payload trực tiếp
-        # Nếu có messagePayload → đây là MESSAGE event
-        event_type = "MESSAGE" if payload else chat_data.get("eventType", "")
+        message_obj = payload.get("message", payload)
+        if chat_data.get("addedToSpacePayload"):
+            event_type = "ADDED_TO_SPACE"
+        elif payload:
+            event_type = "MESSAGE"
+        else:
+            event_type = chat_data.get("eventType", "")
     else:
-        # Chat App format
         event_type = event.get("type", "")
-        sender = event.get("user", {}).get("displayName", "PM")
+        sender = user_obj.get("displayName", "PM")
         message_obj = event.get("message", {})
 
     logger.info(f"[Webhook] ═══ EVENT RECEIVED ═══")
@@ -328,11 +397,11 @@ def webhook():
 
     if event_type in ("ADDED_TO_SPACE", "addedToSpace"):
         logger.info("[Webhook] ── Bot added to Space ──")
-        _send_reply_async(
-            "👋 Xin chào! Tôi là *AI Sprint Assistant*.\n\nNhắn tin tự nhiên để đặt lịch sprint, hoặc gõ `/help`.",
-            via_pm=True
+        welcome = (
+            "👋 Xin chào! Tôi là *AI Sprint Assistant*.\n\n"
+            "Nhắn tin tự nhiên để đặt lịch sprint, hoặc gõ `/help`."
         )
-        return jsonify({}), 200
+        return _chat_response(welcome, is_addon=is_addon)
 
     if event_type in ("MESSAGE", "message"):
         msg_text = (
@@ -345,9 +414,9 @@ def webhook():
         if msg_text:
             reply = handle_pm_message(msg_text, sender)
             logger.info(f"[Webhook] Reply: {reply[:80]}...")
-            _send_reply_async(reply, via_pm=True)
-        else:
-            logger.warning("[Webhook] Message text rỗng")
+            return _chat_response(reply, is_addon=is_addon)
+
+        logger.warning("[Webhook] Message text rỗng")
         return jsonify({}), 200
 
     logger.info(f"[Webhook] Unhandled event type: {event_type}")
