@@ -618,18 +618,51 @@ def build_demo_rows(
                 )
                 if not us_name:
                     us_name = g.name
+        if us and SprintScraper._is_us_done(us):
+            result = "pass"
+        else:
+            result = "fail"
         rows.append(
             DemoRow(
                 project=g.name,
                 us_name=us_name,
                 scenario=scenario,
-                result="pass",
+                result=result,
                 note="",
                 project_url=project_url,
                 us_url=us_url,
             )
         )
     return rows
+
+
+def build_goal_list_html_from_goals(
+    goals: Sequence[GoalItem],
+    stories: Sequence[Dict[str, Any]],
+    *,
+    base_url: str = "",
+) -> str:
+    """UL Sprint Goal cho Review: Done => done; chưa Done => fail."""
+    if not goals:
+        return '<ul style="list-style-type:disc;"><li>&nbsp;</li></ul>'
+
+    items: List[str] = []
+    for g in goals:
+        us = pick_us_for_goal(g, stories)
+        done = bool(us and SprintScraper._is_us_done(us))
+        marker = "done" if done else "fail"
+        label = escape(g.name or "")
+        href = (g.href or "").strip()
+        if href:
+            inner = f'<a href="{escape(href)}">{label}</a>'
+        else:
+            inner = label
+        items.append(f"<li>{inner} =&gt; {marker}</li>")
+    return (
+        '<ul style="list-style-type:disc;">'
+        + "".join(items)
+        + "</ul>"
+    )
 
 
 def mark_sprint_goal_done_html(planning_html: str) -> str:

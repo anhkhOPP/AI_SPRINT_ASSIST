@@ -8,6 +8,7 @@ from src.sprint.review_doc_updater import (
     GoalItem,
     SprintInfoMetrics,
     goals_from_high_priority_stories,
+    build_goal_list_html_from_goals,
     build_demo_rows,
     build_demo_scenario,
     build_demo_table_html,
@@ -245,6 +246,30 @@ def test_compute_metrics_and_bugs():
     assert "2.00( 2/3.5)" == m.defect_rate or m.defect_rate.startswith("0.57")
 
 
+def test_build_demo_rows_pass_fail_by_us_done():
+    stories = [
+        _story("u1", "Done US", 5, "p1", "ProjA", status=8, priority=2),
+        _story("u2", "Open US", 3, "p1", "ProjA", status=1, priority=2),
+    ]
+    goals = goals_from_high_priority_stories(stories, base_url="https://ex/op_pm")
+    rows = build_demo_rows(goals, stories, base_url="https://ex/op_pm")
+    by_us = {r.us_name: r.result for r in rows}
+    assert by_us["Done US"] == "pass"
+    assert by_us["Open US"] == "fail"
+
+
+def test_build_goal_list_html_marks_fail_when_not_done():
+    stories = [
+        _story("u1", "Done US", 5, "p1", "ProjA", status=8, priority=2),
+        _story("u2", "Open US", 3, "p1", "ProjA", status=1, priority=2),
+    ]
+    goals = goals_from_high_priority_stories(stories, base_url="https://ex/op_pm")
+    html = build_goal_list_html_from_goals(goals, stories, base_url="https://ex/op_pm")
+    text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True).lower()
+    assert "done us" in text and "=> done" in text or "=> pass" in text
+    assert "open us" in text and "=> fail" in text
+
+
 def test_build_demo_rows_pick_us():
     stories = [
         _story("u1", "Update Refund Search", 5, "aaaa1111-1111-1111-1111-111111111111", "VietQRPay - iPortal", 8),
@@ -258,7 +283,8 @@ def test_build_demo_rows_pick_us():
     assert "Project/Detail/aaaa1111" in rows[0].project_url
     assert "UStory=u1" in rows[0].us_url
     assert rows[1].us_name == "Cancel ITA"
-    assert rows[2].result == "pass"  # MTM không có US
+    assert rows[1].result == "fail"
+    assert rows[2].result == "fail"  # MTM không có US
     html = build_demo_table_html(rows)
     assert '<a href="https://example/op_pm/Project/Detail/aaaa1111-1111-1111-1111-111111111111">' in html
     assert "UStory=u1" in html
@@ -286,7 +312,7 @@ def test_fill_review_html_patches_sections():
     text = soup.get_text(" ", strip=True)
     assert "06-Jul-26" in text
     assert "145" in text
-    assert "pass" in text.lower()
+    assert "fail" in text.lower()
     assert "=> done" in text
     assert "Demo Result" in text
     assert "Sprint Goal" in text
