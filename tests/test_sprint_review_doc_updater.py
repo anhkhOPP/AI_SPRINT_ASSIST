@@ -134,6 +134,20 @@ def test_parse_planning_nested_span_and_dates():
     assert meta.sp_goal_planning == 90
 
 
+def test_goal_planning_points_from_high_us_not_html_list():
+    """Goal planning = Σ High US; HTML Goal list ignored."""
+    stories = [
+        _story("u1", "High A", 10, "p1", "Proj", status=8, priority=2),
+        _story("u2", "High B", 5, "p2", "Other", status=1, priority=2),
+        _story("u3", "Medium", 20, "p3", "X", status=8, priority=3),
+    ]
+    goals = goals_from_high_priority_stories(stories)
+    assert sum_goal_planning_points(goals, stories) == 15
+    html_goals = parse_sprint_goal_items(PLANNING_GOAL_HTML)
+    assert sum_goal_planning_points(html_goals, stories) != 15
+    assert {g.user_story_id for g in goals} == {"u1", "u2"}
+
+
 def test_sum_goal_planning_points_includes_open_us():
     goals = [
         GoalItem(name="VietQRPay - iPortal", project_id="aaaa1111-1111-1111-1111-111111111111"),

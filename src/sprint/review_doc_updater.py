@@ -1139,18 +1139,16 @@ def run_update_sprint_review(
             ok=False, sprint_name=target_name, error=f"Không đọc Review: {e}"
         )
 
-    goals = parse_sprint_goal_items(planning_html)
     plan_meta = parse_planning_meta_numbers(planning_html)
     logger.info(
         f"[ReviewDoc] Planning meta SP={plan_meta.sp_planning} "
-        f"Goal={plan_meta.sp_goal_planning} MD={plan_meta.manday_planning} "
+        f"Goal(html)={plan_meta.sp_goal_planning} MD={plan_meta.manday_planning} "
         f"dates={plan_meta.start_date}->{plan_meta.end_date}"
     )
-    if plan_meta.sp_planning is None or plan_meta.sp_goal_planning is None:
+    if plan_meta.sp_planning is None:
         logger.warning(
-            "[ReviewDoc] Không đọc được SP planning / Goal planning từ Sprint Planning "
-            f"(sp={plan_meta.sp_planning}, goal={plan_meta.sp_goal_planning}). "
-            "Không fallback Σ US."
+            "[ReviewDoc] Không đọc được SP planning từ Sprint Planning "
+            f"(sp={plan_meta.sp_planning}). Không fallback Σ US."
         )
     team_summary = plan_meta.team_summary or HtmlDocumentScraper.summarize_team_roles()
     members = HtmlDocumentScraper.load_team_member_names()
@@ -1204,6 +1202,13 @@ def run_update_sprint_review(
     except Exception:
         pass
 
+    goals = goals_from_high_priority_stories(stories, base_url=base_url)
+    sp_goal_planning = sum_goal_planning_points(goals, stories)
+    logger.info(
+        f"[ReviewDoc] Goal SP planning (High US)={sp_goal_planning} "
+        f"goals={len(goals)}"
+    )
+
     metrics = compute_metrics(
         start=start,
         end=end,
@@ -1214,12 +1219,12 @@ def run_update_sprint_review(
         manday_planning=manday_planning,
         manday_actual=manday_actual,
         sp_planning=plan_meta.sp_planning,
-        sp_goal_planning=plan_meta.sp_goal_planning,
+        sp_goal_planning=sp_goal_planning,
         planning_start=plan_meta.start_date,
         planning_end=plan_meta.end_date,
     )
     demo_rows = build_demo_rows(goals, stories, base_url=base_url)
-    goal_html = mark_sprint_goal_done_html(planning_html)
+    goal_html = build_goal_list_html_from_goals(goals, stories, base_url=base_url)
     new_html = fill_review_html(review_html, metrics, demo_rows, goal_html)
 
     upd = doc.update_section(
