@@ -116,10 +116,91 @@ Yêu cầu:
         return response.strip()
 
     # ------------------------------------------------------------------
+    # Tính năng 3: Review logwork tuần
+    # ------------------------------------------------------------------
+
+    def summarize_weekly_logwork(
+        self,
+        weekly_data: Dict[str, Any],
+        sprint_name: str,
+    ) -> Optional[str]:
+        """Phân tích logwork tuần và trả insight tiếng Việt."""
+        if not self.enabled:
+            return None
+
+        content = self._format_weekly_data_for_ai(weekly_data)
+        prompt = f"""Bạn là Scrum Master AI. Phân tích log work tuần vừa qua của team phát triển phần mềm.
+
+Sprint: {sprint_name}
+Tuần: {weekly_data.get('week_label', '')}
+
+Dữ liệu log work (JSON tóm tắt):
+{content}
+
+Yêu cầu báo cáo ngắn gọn bằng tiếng Việt:
+1. Tổng quan: ai log đủ cả tuần, ai thiếu
+2. Chi tiết người thiếu: thiếu ngày nào, thiếu bao nhiêu giờ mỗi ngày
+3. Ghi chú bất thường (T7 làm 4h, tuần log quá ít, v.v.)
+
+LƯU Ý: các ngày trong `leave_days` là ngày NGHỈ PHÉP (capacity=0) — KHÔNG tính là
+thiếu giờ, KHÔNG nhắc nhở. Danh sách người nghỉ sẽ được hệ thống tự liệt kê bên dưới.
+
+Format: markdown, tối đa 15 dòng, dùng emoji phù hợp.
+KHÔNG bịa dữ liệu ngoài JSON đã cho."""
+
+        response = self._call_api(prompt, max_tokens=800)
+        return response.strip() if response else None
+
+    # ------------------------------------------------------------------
+    # Tính năng 4: Insight logwork cuối ngày
+    # ------------------------------------------------------------------
+
+    def analyze_logwork_insight(
+        self,
+        detail_data: Dict[str, Any],
+        sprint_progress: Dict[str, Any],
+        daily_data: Dict[str, Any],
+        checklist_text: str,
+        sprint_name: str,
+    ) -> Optional[str]:
+        if not self.enabled:
+            return None
+
+        import json as _json
+        prompt = f"""Bạn là Scrum Master AI. Phân tích log work cuối ngày và tiến độ sprint.
+
+Sprint: {sprint_name}
+
+CHECKLIST phân tích:
+{checklist_text}
+
+Log work hôm nay:
+{_json.dumps(detail_data, ensure_ascii=False, indent=2)[:6000]}
+
+Tiến độ sprint:
+{_json.dumps(sprint_progress, ensure_ascii=False, indent=2)[:3000]}
+
+Daily standup hôm nay:
+{_json.dumps(daily_data, ensure_ascii=False, indent=2)[:2000]}
+
+Báo cáo tiếng Việt, ngắn gọn theo bố cục:
+1. Burndown/tiến độ sprint (Ahead/On-track/Behind)
+2. Nhận định 2-3 rủi ro nổi bật nhất kèm gợi ý xử lý
+
+LƯU Ý: danh sách chi tiết task xấu (trễ deadline / vượt-thiếu estimate / US Done thiếu
+evidence) sẽ được hệ thống TỰ ĐỘNG liệt kê bên dưới báo cáo của bạn. ĐỪNG liệt kê lại
+từng task — chỉ nhận định tổng quan, tránh trùng lặp.
+
+Tối đa 12 dòng, markdown, emoji phù hợp. KHÔNG bịa dữ liệu."""
+
+        response = self._call_api(prompt, max_tokens=1000)
+        return response.strip() if response else None
+
+    # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _call_api(self, prompt: str, retry: int = 3) -> Optional[str]:
+    def _call_api(self, prompt: str, retry: int = 3, max_tokens: int = 500) -> Optional[str]:
         """Gọi Gemini API với retry khi bị rate limit."""
         import time
         url = self.API_URL.format(model=self.model)
@@ -128,7 +209,7 @@ Yêu cầu:
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": 0.3,
-                "maxOutputTokens": 500,
+                "maxOutputTokens": max_tokens,
             },
         }
 
@@ -217,3 +298,32 @@ Yêu cầu:
             lines.append(line)
 
         return "\n".join(lines)
+
+    @staticmethod
+    def _format_weekly_data_for_ai(weekly_data: Dict[str, Any]) -> str:
+        """Rút gọn weekly data cho prompt AI."""
+        import json as _json
+        compact = {
+            "week_label": weekly_data.get("week_label"),
+            "workdays": weekly_data.get("workdays"),
+            "summary": weekly_data.get("summary"),
+            "members": [],
+        }
+        for m in weekly_data.get("members", []):
+            compact["members"].append({
+                "name": m.get("name"),
+                "total_hours": m.get("total_hours"),
+                "missing_days": m.get("missing_days"),
+                "leave_days": m.get("leave_days", []),
+                "days": [
+                    {
+                        "date": d.get("date"),
+                        "hours": d.get("hours"),
+                        "required": d.get("required"),
+                        "ok": d.get("ok"),
+                    }
+                    for d in m.get("days", [])
+                    if not d.get("ok")
+                ],
+            })
+        return _json.dumps(compact, ensure_ascii=False, indent=2)

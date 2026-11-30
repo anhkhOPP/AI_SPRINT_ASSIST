@@ -29,18 +29,28 @@ class GoogleChatBot:
 
     def send_group(self, text: str) -> bool:
         """Gửi tin nhắn text vào nhóm."""
+        space_id = self._space_id(self._group_url)
+        logger.info(f"[Bot] Gửi group → space/{space_id}")
         return self._post(self._group_url, {"text": text})
-
-    # ------------------------------------------------------------------
-    # Gửi DM riêng cho PM
-    # ------------------------------------------------------------------
 
     def send_pm(self, text: str) -> bool:
         """Gửi tin nhắn vào Space riêng của PM."""
         if not self._pm_url:
             logger.warning("[Bot] PM webhook not configured (GOOGLE_CHAT_PM_WEBHOOK_URL)")
             return False
+        space_id = self._space_id(self._pm_url)
+        logger.info(f"[Bot] Gửi PM → space/{space_id}")
         return self._post(self._pm_url, {"text": text})
+
+    # ------------------------------------------------------------------
+    # Gửi DM riêng cho PM
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _space_id(url: str) -> str:
+        import re
+        match = re.search(r"spaces/([^/?]+)", url or "")
+        return match.group(1) if match else "unknown"
 
     # ------------------------------------------------------------------
     # Các loại tin nhắn cụ thể
@@ -59,6 +69,24 @@ class GoogleChatBot:
         return self.send_group(message)
 
     def notify_sprint_review_prep(self, message: str) -> bool:
+        return self.send_group(message)
+
+    def notify_weekly_logwork_review(self, message: str, *, to_pm: bool = False) -> bool:
+        if to_pm:
+            message = f"🧪 *[TEST – preview, chưa gửi group team]*\n\n{message}"
+            return self.send_pm(message)
+        return self.send_group(message)
+
+    def notify_logwork_tag_missing(self, message: str, *, to_pm: bool = False) -> bool:
+        if to_pm:
+            message = f"🧪 *[TEST – preview]*\n\n{message}"
+            return self.send_pm(message)
+        return self.send_group(message)
+
+    def notify_logwork_insight(self, message: str, *, to_pm: bool = False) -> bool:
+        if to_pm:
+            message = f"🧪 *[TEST – preview]*\n\n{message}"
+            return self.send_pm(message)
         return self.send_group(message)
 
     def ask_pm_sprint_review(self, message: str) -> bool:

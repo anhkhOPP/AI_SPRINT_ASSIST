@@ -28,7 +28,22 @@ class LoginError(Exception):
 
 
 class ScrapingError(Exception):
-    pass
+    """Lỗi scraper kèm metadata để báo group."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        step: str = "",
+        url: str = "",
+        status_code: Optional[int] = None,
+        detail: str = "",
+    ):
+        super().__init__(message)
+        self.step = step
+        self.url = url
+        self.status_code = status_code
+        self.detail = detail
 
 
 class BaseScraper(ABC):
@@ -254,14 +269,12 @@ class BaseScraper(ABC):
             try:
                 resp = self.session.get(url, params=params, timeout=20, allow_redirects=True)
 
-                # Bị redirect về login → session hết hạn
-                if "/account/login" in resp.url.lower() or "/login?" in resp.url.lower():
+                if self._is_session_expired(resp):
                     if attempt < retry:
-                        logger.info("[Auth] Session expired, re-logging in...")
-                        self._logged_in = False
-                        if self.login():
+                        logger.info("[Auth] Session expired on GET, re-logging in...")
+                        if self._relogin():
                             continue
-                    logger.error("[Auth] Re-login failed")
+                    logger.error("[Auth] Re-login failed on GET")
                     return None
 
                 if resp.status_code == 200:
@@ -279,6 +292,82 @@ class BaseScraper(ABC):
                     logger.error(f"[Scraper] Thất bại: {e}")
                     return None
         return None
+
+    def _is_login_redirect(self, url: str) -> bool:
+        lower = url.lower()
+        return "/account/login" in lower or "/login?" in lower
+
+    def _is_session_expired(self, resp: requests.Response) -> bool:
+        """Session hết hạn: redirect login hoặc body chứa OIDC form_post."""
+        url = getattr(resp, "url", "") or ""
+        if self._is_login_redirect(url):
+            return True
+
+        text = (getattr(resp, "text", None) or "")[:4000]
+        lower = text.lower()
+        if "signin-oidc" in lower and "<form" in lower:
+            return True
+        if 'name="code"' in lower or "name='code'" in lower:
+            if "signin" in lower or "oidc" in lower:
+                return True
+
+        return False
+
+    def _relogin(self) -> bool:
+        """Reset session và đăng nhập lại."""
+        self._logged_in = False
+        self.session.cookies.clear()
+        return self.login()
+
+    def post(
+        self,
+        url: str,
+        data: Any = None,
+        headers: Optional[Dict[str, str]] = None,
+        retry: int = 2,
+    ) -> Optional[requests.Response]:
+        """POST với tự động re-login khi session hết hạn."""
+        if not self.ensure_logged_in():
+            logger.error("[Auth] Login required before POST")
+            return None
+
+        merged_headers = dict(headers or {})
+        for attempt in range(retry + 1):
+            try:
+                resp = self.session.post(
+                    url,
+                    data=data,
+                    headers=merged_headers,
+                    timeout=20,
+                    allow_redirects=True,
+                )
+
+                if self._is_session_expired(resp):
+                    if attempt < retry:
+                        logger.info("[Auth] Session expired on POST, re-logging in...")
+                        if self._relogin():
+                            continue
+                    logger.error("[Auth] Re-login failed on POST")
+                    return None
+
+                return resp
+
+            except requests.RequestException as e:
+                if attempt < retry:
+                    wait = 2 ** attempt
+                    logger.warning(f"[Scraper] POST retry {attempt+1}/{retry} sau {wait}s: {e}")
+                    time.sleep(wait)
+                else:
+                    logger.error(f"[Scraper] POST thất bại: {e}")
+                    return None
+        return None
+
+    @staticmethod
+    def _response_preview(text: str, limit: int = 200) -> str:
+        preview = (text or "").strip().replace("\n", " ")
+        if len(preview) > limit:
+            return preview[:limit] + "..."
+        return preview or "(empty)"
 
     def parse_html(self, html: str) -> BeautifulSoup:
         return BeautifulSoup(html, "lxml")

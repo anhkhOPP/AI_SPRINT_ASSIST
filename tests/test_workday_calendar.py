@@ -128,3 +128,27 @@ class TestShouldCheckDaily:
 
     def test_sunday_no(self):
         assert WorkdayCalendar.should_check_daily_today(date(2026, 5, 24)) is False
+
+
+class TestGetPreviousWorkWeek:
+    def test_monday_returns_prior_calendar_week(self):
+        # Mon 15 Jun 2026 → prior calendar week 8–14 Jun
+        ref = date(2026, 6, 15)
+        week_start, week_end, workdays = WorkdayCalendar.get_previous_work_week(ref)
+        assert week_start == date(2026, 6, 8)
+        assert week_end == date(2026, 6, 14)
+        assert date(2026, 6, 13) not in workdays  # Sat week 2 = off
+        assert all(WorkdayCalendar.is_workday(d) for d in workdays)
+
+    def test_monday_cross_month(self):
+        # Mon 1 Jun 2026 → prior week 25 May – 31 May
+        ref = date(2026, 6, 1)
+        week_start, week_end, _ = WorkdayCalendar.get_previous_work_week(ref)
+        assert week_start == date(2026, 5, 25)
+        assert week_end == date(2026, 5, 31)
+
+    def test_includes_saturday_when_workday(self):
+        # Mon 26 May 2026 → prior week includes Sat 23 May (week 4)
+        ref = date(2026, 5, 26)
+        _, _, workdays = WorkdayCalendar.get_previous_work_week(ref)
+        assert date(2026, 5, 23) in workdays
