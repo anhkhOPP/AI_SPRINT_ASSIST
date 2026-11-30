@@ -328,17 +328,18 @@ class TestDocCreatorIdempotent:
     def test_skip_when_already_created(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         (tmp_path / "data").mkdir()
+        # Dates must bracket today_vn() or SprintManager advances sprint and idempotent check misses.
         sprint_data = {
-            "name": "Sprint 24",
-            "start_date": "2026-07-19",
-            "end_date": "2026-08-01",
+            "name": "Sprint 33",
+            "start_date": "2026-11-22",
+            "end_date": "2026-12-05",
             "state": "active",
             "team_members": [],
             "events": [],
             "metrics": {},
-            "sprint_doc_created_for": "Sprint 24",
+            "sprint_doc_created_for": "Sprint 33",
             "sprint_doc_editor_url": "https://example/editor",
-            "sprint_doc_template_used": "Sprint 23",
+            "sprint_doc_template_used": "Sprint 32",
         }
         (tmp_path / "data" / "current_sprint.json").write_text(
             json.dumps(sprint_data), encoding="utf-8"
